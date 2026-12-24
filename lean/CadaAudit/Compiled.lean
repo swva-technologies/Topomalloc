@@ -17,7 +17,9 @@ computes one in a module initialiser, which never runs in a linked core, so the
 core would read 0.
 
 Lean also emits a `_boxed` twin of each function, for calls through a closure. No
-core makes one, so the linker drops the twins, and they are not read here.
+core makes one, so the linker drops the twins, and they are not read here. The
+same goes for the splitters Lean makes for proofs about a `match`. Neither can be
+exported, and a core function that calls one is refused.
 -/
 
 namespace CadaAudit
@@ -57,6 +59,12 @@ def isBoxedTwin : Name → Bool
   | .str _ "_boxed" => true
   | _ => false
 
+/-- The name Lean gives what it makes to prove things about a `match`. -/
+def isSplitter : Name → Bool
+  | .str f "_redArg" => isSplitter f
+  | .str (.str _ m) "splitter" => m.startsWith "match_"
+  | _ => false
+
 /-- The machine-word operations a core may use. Conversions to and from unbounded
 numbers are left out, because a large one is an object. -/
 def wordOperations : List Name :=
@@ -92,7 +100,11 @@ run_cmd do
   let mut decls : Array Decl := #[]
   for h : i in [0:env.header.moduleNames.size] do
     if (`Cada.Core).isPrefixOf env.header.moduleNames[i] then
-      decls := decls ++ (compiledDecls env i).filter (!isBoxedTwin ·.name)
+      let (unread, read) := (compiledDecls env i).partition fun d =>
+        isBoxedTwin d.name || isSplitter d.name
+      decls := decls ++ read
+      for d in unread do
+        if isExport env d.name then throwError m!"{d.name} is exported but not read"
   let core : NameSet := decls.foldl (fun s d => s.insert d.name) {}
   let allowed := fun f : Name => core.contains f || wordOperations.contains f
   let mut violations : Array String := #[]

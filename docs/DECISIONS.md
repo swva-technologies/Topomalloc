@@ -72,7 +72,7 @@ without Lean's runtime. The cores here do the same, and keep state as well:
   contents exists. Lean's compiler makes one only by changing a reference count, which
   needs its runtime, so such a core does not link. The audit of the compiled form
   refuses it too.
-- Two gates enforce this. `crates/cada-pool/build.rs` links the core by itself and
+- Two gates enforce this. `crates/build/core.rs` links each core by itself and
   fails on any undefined symbol or any data. `lean/CadaAudit/Compiled.lean` reads the
   form Lean turns into C, and refuses four planted functions on every run.
 - Lean may move a constant into a module initialiser, which a linked core never runs,

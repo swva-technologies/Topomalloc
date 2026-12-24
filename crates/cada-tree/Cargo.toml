@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "cada-tree"
+description = "Rust face of the proved block tree (Cada.Core.BlockTree)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+repository.workspace = true
+authors.workspace = true
+# Names the archive that the build script makes. Cargo then also runs that script
+# before those of the crates that depend on this one, so that each finds Lake idle.
+links = "cada_tree_core"
+
+# No dependencies of any kind: this crate is linked into Odo.
+
+[lints]
+workspace = true

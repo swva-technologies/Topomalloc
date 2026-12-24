@@ -8,8 +8,8 @@ rust-version.workspace = true
 license = "MIT"
 repository.workspace = true
 authors.workspace = true
-# Names the archive that `build.rs` makes. Cargo then also runs this build script
-# before those of the crates that depend on this one, so two never run Lake at once.
+# Names the archive that the build script makes. Cargo then also runs that script
+# before those of the crates that depend on this one, so that each finds Lake idle.
 links = "cada_pool_core"
 
 # No dependencies of any kind: this crate is linked into Odo.

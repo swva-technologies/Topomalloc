@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: MIT
+//! The block tree's operations written directly in Rust, to compare instruction
+//! counts with. It uses the core's own layout and algorithm, is safe Rust and
+//! proves nothing. Nothing but this test program may use it.
+
+use cada_tree::{Extent, Step};
+
+/// A root: where it starts, its order above the smallest block's, and where its
+/// tree is.
+#[derive(Clone, Copy)]
+struct Root {
+    offset: u64,
+    level: u32,
+    at: usize,
+}
+
+/// Where the parts are; see `Cada.Core.BlockTree`.
+const SMALLEST: usize = 4;
+const COUNT: usize = 5;
+const TABLE: usize = 6;
+
+/// What a node is, in the top two bits of its word.
+const FREE: u64 = 1;
+const LIVE: u64 = 2;
+const DIVIDED: u64 = 3;
+
+/// A block tree in the caller's memory, like `cada_tree::BlockTree`.
+pub(crate) struct Direct<'a> {
+    memory: &'a mut [u64],
+}
+
+/// The word of a free block of this level.
+const fn free_word(level: u32) -> u64 {
+    FREE << 62 | 0x8000_0001 << level
+}
+
+/// The word of a divided node of this level, from its halves.
+const fn join(lower: u64, upper: u64, level: u32) -> u64 {
+    DIVIDED << 62
+        | (lower | upper) & !(3 << 62)
+        | ((lower & upper) >> (30 + level) & 1) << (31 + level)
+}
+
+/// What a node is.
+const fn tag(word: u64) -> u64 {
+    word >> 62
+}
+
+impl<'a> Direct<'a> {
+    /// Starts a tree with every root free. The roots must be a configuration.
+    pub(crate) fn start(memory: &'a mut [u64], smallest: u32, roots: &[Extent]) -> Self {
+        memory.fill(0);
+        memory[SMALLEST] = smallest.into();
+        memory[COUNT] = roots.len() as u64;
+        let mut at = TABLE + 3 * roots.len();
+        for (r, root) in roots.iter().enumerate() {
+            let level = root.order - smallest;
+            memory[TABLE + 3 * r] = root.offset;
+            memory[TABLE + 3 * r + 1] = level.into();
+            memory[TABLE + 3 * r + 2] = at as u64;
+            memory[at + 1] = free_word(level);
+            at += 2 << level;
+        }
+        Self { memory }
+    }
+
+    /// Starts a tree with a block of each of these orders taken, and writes where
+    /// each is.
+    pub(crate) fn place(
+        memory: &'a mut [u64],
+        smallest: u32,
+        roots: &[Extent],
+        orders: &[u32],
+        offsets: &mut [u64],
+    ) -> Option<Self> {
+        let mut tree = Self::start(memory, smallest, roots);
+        for order in (0..64).rev() {
+            for (offset, _) in offsets.iter_mut().zip(orders).filter(|(_, &o)| o == order) {
+                *offset = tree.take(order)?.offset;
+            }
+        }
+        orders.iter().all(|&o| o < 64).then_some(tree)
+    }
+
+    #[inline]
+    fn smallest(&self) -> u32 {
+        self.memory[SMALLEST] as u32
+    }
+
+    #[inline]
+    fn root(&self, r: usize) -> Root {
+        Root {
+            offset: self.memory[TABLE + 3 * r],
+            level: self.memory[TABLE + 3 * r + 1] as u32,
+            at: self.memory[TABLE + 3 * r + 2] as usize,
+        }
+    }
+
+    /// The word at the top of root `r`.
+    #[inline]
+    fn top(&self, r: usize) -> u64 {
+        self.memory[self.root(r).at + 1]
+    }
+
+    /// The first root whose top word has this bit.
+    #[inline]
+    fn first_with(&self, bit: u32) -> Option<Root> {
+        (0..self.memory[COUNT] as usize)
+            .find(|&r| self.top(r) >> bit & 1 != 0)
+            .map(|r| self.root(r))
+    }
+
+    /// The first node of level `to` that this bit leads to, its number and offset.
+    #[inline]
+    fn descend(&self, root: Root, bit: u32, to: u32) -> (usize, u64) {
+        let (mut node, mut level, mut offset) = (1, root.level, root.offset);
+        while level > to {
+            level -= 1;
+            node *= 2;
+            if self.memory[root.at + node] >> bit & 1 == 0 {
+                node += 1;
+                offset += 1 << (level + self.smallest());
+            }
+        }
+        (node, offset)
+    }
+
+    /// The next step towards a block of this order.
+    #[inline(never)]
+    pub(crate) fn plan(&mut self, order: u32) -> Option<Step> {
+        let smallest = self.smallest();
+        let level = order.checked_sub(smallest).filter(|&l| l <= 30)?;
+        let all = (0..self.memory[COUNT] as usize).fold(0, |all, r| all | self.top(r));
+        let large = (all & 0x7fff_ffff) >> level << level;
+        if large != 0 {
+            let found = large.trailing_zeros();
+            let root = self.first_with(found)?;
+            let (_, offset) = self.descend(root, found, found);
+            let extent = Extent {
+                offset,
+                order: found + smallest,
+            };
+            return Some(if found == level {
+                Step::Take(extent)
+            } else {
+                Step::Split(extent)
+            });
+        }
+        let root = self.first_with(31 + level)?;
+        let (mut node, mut offset) = self.descend(root, 31 + level, level);
+        let mut level = level;
+        while level > 0 {
+            let (lower, upper) = (
+                tag(self.memory[root.at + 2 * node]),
+                tag(self.memory[root.at + 2 * node + 1]),
+            );
+            if lower == FREE && upper == FREE {
+                return Some(Step::Merge(Extent {
+                    offset,
+                    order: level + smallest,
+                }));
+            }
+            level -= 1;
+            node *= 2;
+            if lower != DIVIDED {
+                node += 1;
+                offset += 1 << (level + smallest);
+            }
+        }
+        None
+    }
+
+    /// Makes a step. False if it does not fit the tree.
+    #[inline(never)]
+    pub(crate) fn commit(&mut self, step: Step) -> bool {
+        match step {
+            Step::Take(b) => self.edit(b, |halves, word, _| {
+                (tag(word) == FREE).then_some((LIVE << 62, halves))
+            }),
+            Step::Split(b) => self.edit(b, |halves, word, level| {
+                halves?;
+                let half = free_word(level.checked_sub(1)?);
+                (tag(word) == FREE).then_some((join(half, half, level), Some((half, half))))
+            }),
+            Step::Merge(b) => self.edit(b, |halves, word, level| {
+                let (lower, upper) = halves?;
+                (tag(word) == DIVIDED && tag(lower) == FREE && tag(upper) == FREE)
+                    .then_some((free_word(level), Some((0, 0))))
+            }),
+        }
+    }
+
+    /// Gives a block back. False if it is not live.
+    #[inline(never)]
+    pub(crate) fn release(&mut self, block: Extent) -> bool {
+        self.edit(block, |halves, word, level| {
+            (tag(word) == LIVE).then_some((free_word(level), halves))
+        })
+    }
+
+    /// Changes the words of the node at `b` and its halves, then those above it.
+    #[inline]
+    #[allow(clippy::type_complexity)]
+    fn edit(
+        &mut self,
+        b: Extent,
+        change: impl FnOnce(Option<(u64, u64)>, u64, u32) -> Option<(u64, Option<(u64, u64)>)>,
+    ) -> bool {
+        let smallest = self.smallest();
+        let root = (0..self.memory[COUNT] as usize)
+            .map(|r| self.root(r))
+            .find(|root| {
+                b.offset
+                    .checked_sub(root.offset)
+                    .is_some_and(|d| d >> (root.level + smallest) == 0)
+            });
+        let Some(root) = root else { return false };
+        let Some(mut level) = b.order.checked_sub(smallest).filter(|&l| l <= root.level) else {
+            return false;
+        };
+        let distance = b.offset - root.offset;
+        if distance >> b.order << b.order != distance {
+            return false;
+        }
+        let mut node = (1 << (root.level - level)) + (distance >> b.order) as usize;
+        let halves = (level > 0).then(|| {
+            (
+                self.memory[root.at + 2 * node],
+                self.memory[root.at + 2 * node + 1],
+            )
+        });
+        let Some((word, new)) = change(halves, self.memory[root.at + node], level) else {
+            return false;
+        };
+        if let Some((lower, upper)) = new {
+            self.memory[root.at + 2 * node] = lower;
+            self.memory[root.at + 2 * node + 1] = upper;
+        }
+        self.memory[root.at + node] = word;
+        while level < root.level {
+            level += 1;
+            node /= 2;
+            let lower = self.memory[root.at + 2 * node];
+            let upper = self.memory[root.at + 2 * node + 1];
+            self.memory[root.at + node] = join(lower, upper, level);
+        }
+        true
+    }
+
+    /// Takes a block of this order, making every step.
+    #[inline(never)]
+    pub(crate) fn take(&mut self, order: u32) -> Option<Extent> {
+        loop {
+            let step = self.plan(order)?;
+            if !self.commit(step) {
+                return None;
+            }
+            if let Step::Take(extent) = step {
+                return Some(extent);
+            }
+        }
+    }
+}

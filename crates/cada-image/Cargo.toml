@@ -12,6 +12,7 @@ publish = false
 
 [dependencies]
 cada-pool = { path = "../cada-pool" }
+cada-tree = { path = "../cada-tree" }
 
 [lints]
 workspace = true

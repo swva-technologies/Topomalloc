@@ -10,7 +10,7 @@
   <a href="https://github.com/swva-technologies/cada/actions/workflows/ci.yml">
     <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/swva-technologies/cada/ci.yml?branch=main&label=CI" />
   </a>
-  <img alt="Version" src="https://img.shields.io/badge/version-v0.6.1-blue" />
+  <img alt="Version" src="https://img.shields.io/badge/version-v0.6.2-blue" />
   <img alt="Lean" src="https://img.shields.io/badge/Lean-4.28.0-10b981" />
   <img alt="License" src="https://img.shields.io/badge/license-MIT-informational" />
 </p>
@@ -29,9 +29,9 @@ seLe4n microkernel. The cores do not depend on seLe4n.
 
 | Attribute | Value |
 |-----------|-------|
-| Version | `0.6.1` |
+| Version | `0.6.2` |
 | Specifications | written, and every promised theorem proved |
-| Running cores | pool: written, proved to match its specification, and linked into Rust. Block tree and region heap: **not written yet** |
+| Running cores | pool and block tree: written, proved to match their specifications, and linked into Rust. Region heap: **not written yet** |
 | Trusted | Lean's kernel and three standard axioms: `propext`, `Classical.choice`, `Quot.sound`. For running code, also Lean's compiler, the C and Rust compilers, a one-line load and a one-line store |
 
 The name is short for *cadastre*, the public register of who owns which parcel of
@@ -53,7 +53,7 @@ repository used to hold was retired in 0.5.0. Its last version is 0.4.5, at comm
 | Path | Holds |
 |------|-------|
 | `lean/Cada`, `lean/CadaAudit` | the specifications, the running cores, their proofs, and the audits |
-| `crates/cada-pool` | the pool for Rust: `no_std`, no allocation, no dependencies |
+| `crates/cada-pool`, `crates/cada-tree` | the pool and the block tree for Rust: `no_std`, no allocation, no dependencies |
 | `crates/cada-image` | a test program that replays the specification on the target |
 | `lean/CadaTable`, `tools/size-class-gen` | a generated size-class table and its proofs, kept from the Linux allocator |
 | `xtask/` | the build and CI driver |

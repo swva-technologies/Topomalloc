@@ -139,6 +139,65 @@ example (hc : c.Valid) {demands : List Demand} {blocks : List Block}
 
 end BlockTree
 
+/-! ### The block tree that runs
+
+A `Core.BlockTree.BlockTree` is the caller's memory with a proof that it holds a
+block tree. Its `state` is what the specification makes of the words. -/
+
+section BlockTreeCore
+open Cada.Core.BlockTree
+
+variable (p : Core.BlockTree.BlockTree)
+
+-- Starting accepts exactly the valid configurations within the core's limits that
+-- fit the memory, and starts what the specification does.
+example (mn n len : UInt64) (s : Roots len) :
+    (start mn n len s).read 0 = 0 ↔ (configIn s.mem mn n).Valid ∧
+      Supported (configIn s.mem mn n) ∧ wordsOf (configIn s.mem mn n) ≤ len.toNat :=
+  (start_eq mn n len s).1
+example (mn n len : UInt64) (s : Roots len) (h : (start mn n len s).read 0 = 0) :
+    ∃ p : Core.BlockTree.BlockTree, p.mem = start mn n len s ∧
+      BlockTree.start (configIn s.mem mn n) = .ok p.state := (start_eq mn n len s).2 h
+
+-- The limits: 65,536 roots, orders to 63, and 30 orders above the smallest block.
+example (c : BlockTree.Config) : Supported c ↔
+    c.roots.length ≤ 65536 ∧ ∀ r ∈ c.roots, r.order ≤ 63 ∧ r.order - c.minOrder ≤ 30 := Iff.rfl
+
+-- Each compiled call changes the state as the specification does, and answers
+-- what it answers, on every argument.
+example (o : UInt64) :
+    BlockTree.exec p.state (.plan o.toNat) = ((plan p o).state, (plan p o).planReply) := plan_eq p o
+example (kind off ord : UInt64) :
+    BlockTree.exec p.state (.commit (stepOf kind ⟨off.toNat, ord.toNat⟩)) =
+      ((commit p kind off ord).state, (commit p kind off ord).commitReply) :=
+  commit_eq p kind off ord
+example (o : UInt64) :
+    match (take p o).takeReply with
+    | .ok b => BlockTree.take p.state o.toNat = .ok (b, (take p o).state)
+    | .error r => BlockTree.take p.state o.toNat = .error r ∧ (take p o).state = p.state :=
+  take_eq p o
+
+-- Every step has a number, and no other number is accepted as another step.
+example (b : Block) : stepOf 0 b = .take b ∧ stepOf 1 b = .split b ∧
+    stepOf 2 b = .merge b ∧ stepOf 3 b = .release b := by simp [stepOf]
+
+-- Any sequence of plans and commits leaves the state the specification's would.
+example (cs : List Call) : (cs.foldl Call.run p).state =
+    cs.foldl (fun s c => (BlockTree.exec s c.request).1) p.state := run_eq cs p
+
+-- Boot-time placement: on a fresh tree the core places the demands exactly when the
+-- specification does, leaves the same state, and writes each block's offset beside its
+-- demand. The demands are in any order.
+example (len a n : UInt64) (s : Tail len) {c : BlockTree.Config}
+    (hp : BlockTree.start c = .ok s.tree.state) (hf : fitsAt len a n s) :
+    let ds := demandsAt s.tree.mem a.toNat n.toNat
+    let q := place len a n s
+    (q.mem.read 0 = 0 ∧ ∃ placed, BlockTree.place c ds = .ok (placed, q.state) ∧
+        ∀ x ∈ placed, (q.mem.read (a.toNat + 2 * x.1.tag + 1)).toNat = x.2.offset) ∨
+      (q.mem.read 0 ≠ 0 ∧ ∃ r, BlockTree.place c ds = .error r) := place_eq len a n s hp hf
+
+end BlockTreeCore
+
 /-! ## B. Pool -/
 
 section Pool

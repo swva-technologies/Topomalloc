@@ -11,7 +11,10 @@ use core::fmt::{self, Write};
 use core::hint::black_box;
 use core::panic::PanicInfo;
 
-use crate::replay::{replay, Failure, Linked, Maker, Subject, Written, WORDS};
+use cada_tree::{Extent, Step};
+
+use crate::vectors::Failure;
+use crate::{pool, tree};
 
 /// Calls in one measurement.
 const CALLS: u64 = 1000;
@@ -21,8 +24,25 @@ const CAPACITY: u32 = 8192;
 /// Slots in a measured batch.
 const BATCH: u32 = 32;
 
+/// The roots of the measured tree, 4 GiB in all.
+const ROOTS: [Extent; 4] = [root(1), root(2), root(3), root(4)];
+/// The measured tree's smallest block, 64 KiB: 14 levels below a root.
+const SMALLEST: u32 = 16;
+
 /// The most instructions a call may cost above the same call written in Rust.
 const BUDGET: u64 = 16;
+
+/// Words for either measured allocator, and for the replays.
+const WORDS: usize = 6 + 3 * 4 + 4 * (2 << 14);
+const _: () = assert!(WORDS >= pool::replay::WORDS && WORDS >= tree::replay::WORDS);
+
+/// The root of 1 GiB at this many GiB.
+const fn root(at: u64) -> Extent {
+    Extent {
+        offset: at << 30,
+        order: 30,
+    }
+}
 
 global_asm!(
     ".section .text.entry, \"ax\"",
@@ -48,45 +68,69 @@ extern "C" fn run() -> ! {
     // SAFETY: `run` is entered once and makes the only reference to the arena.
     let memory = unsafe { &mut *ARENA.0.get() };
     let mut out = Console;
-    let passed = match check(memory, &mut out) {
-        Ok(passed) => passed,
-        Err(failure) => {
-            let _ = writeln!(out, "pool: {failure:?}");
-            false
-        }
-    };
-    stop(u64::from(!passed))
+    let pool = report("pool", &mut out, || {
+        let calls = pool::replay::replay::<pool::replay::Linked>(memory)?;
+        pool::replay::replay::<pool::replay::Written>(memory)?;
+        let costs = [
+            measure_pool::<pool::replay::Linked>(memory),
+            measure_pool::<pool::replay::Written>(memory),
+        ];
+        Ok((calls, costs))
+    });
+    let tree = report("block tree", &mut out, || {
+        let calls = tree::replay::replay::<tree::replay::Linked>(memory)?;
+        tree::replay::replay::<tree::replay::Written>(memory)?;
+        let costs = [
+            measure_tree::<tree::replay::Linked>(memory),
+            measure_tree::<tree::replay::Written>(memory),
+        ];
+        Ok((calls, costs))
+    });
+    stop(u64::from(!(pool && tree)))
 }
 
-/// Replays the vectors, then compares costs. False if a call is over budget.
-fn check(memory: &mut [u64], out: &mut Console) -> Result<bool, Failure> {
-    let calls = replay::<Linked>(memory)?;
-    replay::<Written>(memory)?;
-    let _ = writeln!(out, "pool: {calls} calls agree with the specification");
-    let linked = measure::<Linked>(memory).ok_or(Failure::Differs(calls))?;
-    let written = measure::<Written>(memory).ok_or(Failure::Differs(calls))?;
+/// A name for each kind of call, and the instructions of [`CALLS`] of them.
+type Costs<const N: usize> = [(&'static str, u64); N];
+
+/// Replays and measures one core, and prints what came of it. False if a call
+/// answered wrongly or is over budget. The first costs are the core's.
+fn report<const N: usize>(
+    core: &str,
+    out: &mut Console,
+    run: impl FnOnce() -> Result<(usize, [Option<Costs<N>>; 2]), Failure>,
+) -> bool {
+    let (calls, costs) = match run() {
+        Ok(done) => done,
+        Err(failure) => {
+            let _ = writeln!(out, "{core}: {failure:?}");
+            return false;
+        }
+    };
+    let _ = writeln!(out, "{core}: {calls} calls agree with the specification");
+    let [Some(linked), Some(written)] = costs else {
+        let _ = writeln!(out, "{core}: a measured call answered wrongly");
+        return false;
+    };
     let _ = writeln!(
         out,
-        "pool: instructions a call, compiled from Lean / written in Rust"
+        "{core}: instructions a call, compiled from Lean / written in Rust"
     );
     let mut passed = true;
     for ((name, lean), (_, rust)) in linked.iter().zip(&written) {
-        let _ = writeln!(out, "pool: {name}: {} / {}", Tenths(*lean), Tenths(*rust));
+        let _ = writeln!(out, "{core}: {name}: {} / {}", Tenths(*lean), Tenths(*rust));
         // A count of 0 means that nothing was counted.
         passed &= *rust != 0 && *lean <= rust + BUDGET * CALLS;
     }
     if !passed {
-        let _ = writeln!(out, "pool: over budget, or nothing was counted");
+        let _ = writeln!(out, "{core}: over budget, or nothing was counted");
     }
-    Ok(passed)
+    passed
 }
-
-/// Instructions of [`CALLS`] calls of each kind.
-type Costs = [(&'static str, u64); 5];
 
 /// Measures each call on a pool with its low half taken, so that a take passes
 /// through every level of the index.
-fn measure<M: Maker>(memory: &mut [u64]) -> Option<Costs> {
+fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<5>> {
+    use pool::replay::Subject;
     let mut pool = M::start(memory, CAPACITY, BATCH)?;
     for _ in 0..CAPACITY / 2 {
         pool.take()?;
@@ -116,12 +160,84 @@ fn measure<M: Maker>(memory: &mut [u64]) -> Option<Costs> {
     ])
 }
 
-/// Instructions that `f` takes over all the handles, with the loop's own.
+/// Measures each call on a tree with half of its first root taken in smallest
+/// blocks, so that the walks go to the bottom.
+fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<8>> {
+    use tree::replay::Subject;
+    const NONE: Extent = Extent {
+        offset: 0,
+        order: 0,
+    };
+    let mut tree = M::place(memory, SMALLEST, &ROOTS, &[], &mut [])?;
+    for _ in 0..1 << 13 {
+        tree.take(SMALLEST).ok()?;
+    }
+    // The other roots go too, so that a large block needs a merge in the first.
+    for _ in 1..ROOTS.len() {
+        tree.take(30).ok()?;
+    }
+    let mut good = true;
+    let mut blocks = [NONE; CALLS as usize];
+    let empty = count(&mut blocks, |b| *b = black_box(*b));
+    let divide = count(&mut blocks, |b| {
+        *b = tree.take(SMALLEST).unwrap_or(NONE);
+    });
+    let mut release = |tree: &mut M::Tree<'_>, blocks: &[Extent; CALLS as usize]| {
+        let mut held = blocks.map(M::Tree::hold);
+        count(&mut held, |b| {
+            good &= b.take().is_some_and(|b| tree.release(b).is_ok());
+        })
+    };
+    let released = release(&mut tree, &blocks);
+    let mut planned = true;
+    let plan = count(&mut blocks, |_| {
+        planned &= matches!(tree.plan(SMALLEST), Ok(Step::Take(_)));
+    });
+    let mut taken = true;
+    let commit = count(&mut blocks, |b| {
+        taken &= tree.commit(Step::Take(*b)).is_ok();
+    });
+    release(&mut tree, &blocks);
+    let take = count(&mut blocks, |b| {
+        taken &= tree.take(SMALLEST) == Ok(*b);
+    });
+    release(&mut tree, &blocks);
+    // The free blocks lie side by side, so they make half as many pairs.
+    let mut pairs = blocks;
+    for (pair, i) in pairs.iter_mut().zip(0..) {
+        *pair = Extent {
+            offset: blocks[0].offset + (i << (SMALLEST + 1)),
+            order: SMALLEST + 1,
+        };
+    }
+    let (pairs, _) = pairs.split_at_mut(CALLS as usize / 2);
+    let plan_merge = count(pairs, |_| {
+        planned &= matches!(tree.plan(29), Ok(Step::Merge(_)))
+    });
+    let merge = count(pairs, |b| taken &= tree.commit(Step::Merge(*b)).is_ok());
+    let split = count(pairs, |b| taken &= tree.commit(Step::Split(*b)).is_ok());
+    if !good || !planned || !taken || blocks.contains(&NONE) {
+        return None;
+    }
+    let net = |cost: u64| cost.saturating_sub(empty);
+    Some([
+        ("plan", net(plan)),
+        ("plan, for a merge", net(2 * plan_merge)),
+        ("commit of a take", net(commit)),
+        ("commit of a split", net(2 * split)),
+        ("commit of a merge", net(2 * merge)),
+        ("release", net(released)),
+        ("take, with a block of its order free", net(take)),
+        ("take, with the splits it needs", net(divide)),
+    ])
+}
+
+/// Instructions that `f` takes over all the arguments, with the loop's own.
 #[inline(never)]
-fn count(handles: &mut [u64], mut f: impl FnMut(&mut u64)) -> u64 {
+fn count<A>(arguments: &mut [A], mut f: impl FnMut(&mut A)) -> u64 {
     let start = retired();
-    for handle in handles {
-        f(handle);
+    for argument in arguments {
+        f(argument);
     }
     retired() - start
 }

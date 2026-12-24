@@ -157,6 +157,8 @@ fn lint_steps(r: &mut Runner<'_>, root: &Path) {
             "-p",
             "cada-pool",
             "-p",
+            "cada-tree",
+            "-p",
             "cada-image",
             "--",
             "-D",
