@@ -7,8 +7,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/swva-technologies/topomalloc/actions/workflows/ci.yml">
-    <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/swva-technologies/topomalloc/ci.yml?branch=main&label=CI" />
+  <a href="https://github.com/swva-technologies/cada/actions/workflows/ci.yml">
+    <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/swva-technologies/cada/ci.yml?branch=main&label=CI" />
   </a>
   <img alt="Version" src="https://img.shields.io/badge/version-v0.6.0-blue" />
   <img alt="Lean" src="https://img.shields.io/badge/Lean-4.28.0-10b981" />
@@ -39,7 +39,7 @@ land. The project was called TopoMalloc until 0.6.0.
 
 There is nothing here to link as `malloc`. The general-purpose Linux allocator this
 repository used to hold was retired in 0.5.0. Its last version is 0.4.5, at commit
-[`bd318a8`](https://github.com/swva-technologies/topomalloc/tree/bd318a8b200c968237c91c95ec17b1b3c76427da).
+[`bd318a8`](https://github.com/swva-technologies/cada/tree/bd318a8b200c968237c91c95ec17b1b3c76427da).
 
 ## Where to start
 
