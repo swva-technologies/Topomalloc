@@ -66,10 +66,12 @@ def isSplitter : Name → Bool
   | _ => false
 
 /-- The machine-word operations a core may use. Conversions to and from unbounded
-numbers are left out, because a large one is an object. -/
+numbers are left out, because a large one is an object. A product is C's `*`, and a
+quotient C's `/` after a test for zero. -/
 def wordOperations : List Name :=
-  [``UInt64.add, ``UInt64.sub, ``UInt64.land, ``UInt64.lor, ``UInt64.xor,
-   ``UInt64.shiftLeft, ``UInt64.shiftRight, ``UInt64.decEq, ``UInt64.decLt, ``UInt64.decLe]
+  [``UInt64.add, ``UInt64.sub, ``UInt64.mul, ``UInt64.div,
+   ``UInt64.land, ``UInt64.lor, ``UInt64.xor, ``UInt64.shiftLeft, ``UInt64.shiftRight,
+   ``UInt64.decEq, ``UInt64.decLt, ``UInt64.decLe]
 
 /-- Builds a list cell. -/
 def plantedCell (x : UInt64) : List UInt64 := [x]

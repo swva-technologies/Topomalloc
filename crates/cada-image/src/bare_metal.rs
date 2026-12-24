@@ -11,10 +11,11 @@ use core::fmt::{self, Write};
 use core::hint::black_box;
 use core::panic::PanicInfo;
 
+use cada_heap::{Class, Config, Span};
 use cada_tree::{Extent, Step};
 
 use crate::vectors::Failure;
-use crate::{pool, tree};
+use crate::{heap, pool, tree};
 
 /// Calls in one measurement.
 const CALLS: u64 = 1000;
@@ -29,12 +30,27 @@ const ROOTS: [Extent; 4] = [root(1), root(2), root(3), root(4)];
 /// The measured tree's smallest block, 64 KiB: 14 levels below a root.
 const SMALLEST: u32 = 16;
 
+/// The region of the measured heap: 16 MiB in pages of 4 KiB.
+const REGION: Config<'_> = Config {
+    roots: &[Extent {
+        offset: 0,
+        order: 24,
+    }],
+    page_order: 12,
+    align_order: 24,
+};
+
 /// The most instructions a call may cost above the same call written in Rust.
 const BUDGET: u64 = 16;
+/// The same for the region heap, which serves setup and control work only. Each of its
+/// calls finds the heap's words behind the tree's again, and answers in memory.
+const HEAP_BUDGET: u64 = 48;
 
-/// Words for either measured allocator, and for the replays.
+/// Words for any measured allocator, and for the replays.
 const WORDS: usize = 6 + 3 * 4 + 4 * (2 << 14);
-const _: () = assert!(WORDS >= pool::replay::WORDS && WORDS >= tree::replay::WORDS);
+const _: () = assert!(
+    WORDS >= pool::replay::WORDS && WORDS >= tree::replay::WORDS && WORDS >= heap::replay::WORDS
+);
 
 /// The root of 1 GiB at this many GiB.
 const fn root(at: u64) -> Extent {
@@ -68,7 +84,7 @@ extern "C" fn run() -> ! {
     // SAFETY: `run` is entered once and makes the only reference to the arena.
     let memory = unsafe { &mut *ARENA.0.get() };
     let mut out = Console;
-    let pool = report("pool", &mut out, || {
+    let pool = report("pool", BUDGET, &mut out, || {
         let calls = pool::replay::replay::<pool::replay::Linked>(memory)?;
         pool::replay::replay::<pool::replay::Written>(memory)?;
         let costs = [
@@ -77,7 +93,7 @@ extern "C" fn run() -> ! {
         ];
         Ok((calls, costs))
     });
-    let tree = report("block tree", &mut out, || {
+    let tree = report("block tree", BUDGET, &mut out, || {
         let calls = tree::replay::replay::<tree::replay::Linked>(memory)?;
         tree::replay::replay::<tree::replay::Written>(memory)?;
         let costs = [
@@ -86,7 +102,16 @@ extern "C" fn run() -> ! {
         ];
         Ok((calls, costs))
     });
-    stop(u64::from(!(pool && tree)))
+    let heap = report("region heap", HEAP_BUDGET, &mut out, || {
+        let calls = heap::replay::replay::<heap::replay::Linked>(memory)?;
+        heap::replay::replay::<heap::replay::Written>(memory)?;
+        let costs = [
+            measure_heap::<heap::replay::Linked>(memory),
+            measure_heap::<heap::replay::Written>(memory),
+        ];
+        Ok((calls, costs))
+    });
+    stop(u64::from(!(pool && tree && heap)))
 }
 
 /// A name for each kind of call, and the instructions of [`CALLS`] of them.
@@ -96,6 +121,7 @@ type Costs<const N: usize> = [(&'static str, u64); N];
 /// answered wrongly or is over budget. The first costs are the core's.
 fn report<const N: usize>(
     core: &str,
+    budget: u64,
     out: &mut Console,
     run: impl FnOnce() -> Result<(usize, [Option<Costs<N>>; 2]), Failure>,
 ) -> bool {
@@ -119,7 +145,7 @@ fn report<const N: usize>(
     for ((name, lean), (_, rust)) in linked.iter().zip(&written) {
         let _ = writeln!(out, "{core}: {name}: {} / {}", Tenths(*lean), Tenths(*rust));
         // A count of 0 means that nothing was counted.
-        passed &= *rust != 0 && *lean <= rust + BUDGET * CALLS;
+        passed &= *rust != 0 && *lean <= rust + budget * CALLS;
     }
     if !passed {
         let _ = writeln!(out, "{core}: over budget, or nothing was counted");
@@ -229,6 +255,46 @@ fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<8>> 
         ("release", net(released)),
         ("take, with a block of its order free", net(take)),
         ("take, with the splits it needs", net(divide)),
+    ])
+}
+
+/// Measures each call on a heap whose slabs of 64-byte objects are never given back,
+/// so that a small allocation finds a slab. Objects of 2048 bytes come two to a slab,
+/// and each second one needs a new slab.
+fn measure_heap<M: heap::replay::Maker>(memory: &mut [u64]) -> Option<Costs<8>> {
+    use heap::replay::Subject;
+    let class = |size| Class {
+        slab_order: 12,
+        budget: if size == 64 { 2 * CALLS } else { 0 },
+    };
+    let mut heap = M::start(memory, &REGION, class).ok()?;
+    let mut spans = [Span { offset: 0, size: 0 }; CALLS as usize];
+    let empty = count(&mut spans, |s| *s = black_box(*s));
+    let mut good = true;
+    let mut round = |size| {
+        let taken = count(&mut spans, |s| match heap.alloc(size, 8) {
+            Ok(span) => *s = span,
+            Err(_) => good = false,
+        });
+        let sized = count(&mut spans, |s| {
+            good &= heap.usable_size(s.offset) == Ok(s.size);
+        });
+        let freed = count(&mut spans, |s| good &= heap.free(s.offset).is_ok());
+        let refused = count(&mut spans, |s| good &= heap.free(s.offset).is_err());
+        [taken, sized, freed, refused].map(|cost| cost.saturating_sub(empty))
+    };
+    let [small, sized, freed, refused] = round(64);
+    let [slab, _, slab_freed, _] = round(2048);
+    let [large, _, large_freed, _] = round(8192);
+    good.then_some([
+        ("alloc of 64 bytes, with a slab", small),
+        ("free of 64 bytes, its slab kept", freed),
+        ("usable_size of 64 bytes", sized),
+        ("free, refused", refused),
+        ("alloc of 2048 bytes, half need a slab", slab),
+        ("free of 2048 bytes, half end a slab", slab_freed),
+        ("alloc of 8192 bytes", large),
+        ("free of 8192 bytes", large_freed),
     ])
 }
 

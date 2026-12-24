@@ -8,10 +8,10 @@ use cada_tree::{Extent, Step};
 /// A root: where it starts, its order above the smallest block's, and where its
 /// tree is.
 #[derive(Clone, Copy)]
-struct Root {
-    offset: u64,
-    level: u32,
-    at: usize,
+pub(crate) struct Root {
+    pub(crate) offset: u64,
+    pub(crate) level: u32,
+    pub(crate) at: usize,
 }
 
 /// Where the parts are; see `Cada.Core.BlockTree`.
@@ -21,12 +21,12 @@ const TABLE: usize = 6;
 
 /// What a node is, in the top two bits of its word.
 const FREE: u64 = 1;
-const LIVE: u64 = 2;
+pub(crate) const LIVE: u64 = 2;
 const DIVIDED: u64 = 3;
 
 /// A block tree in the caller's memory, like `cada_tree::BlockTree`.
 pub(crate) struct Direct<'a> {
-    memory: &'a mut [u64],
+    pub(crate) memory: &'a mut [u64],
 }
 
 /// The word of a free block of this level.
@@ -42,7 +42,7 @@ const fn join(lower: u64, upper: u64, level: u32) -> u64 {
 }
 
 /// What a node is.
-const fn tag(word: u64) -> u64 {
+pub(crate) const fn tag(word: u64) -> u64 {
     word >> 62
 }
 
@@ -83,7 +83,7 @@ impl<'a> Direct<'a> {
     }
 
     #[inline]
-    fn smallest(&self) -> u32 {
+    pub(crate) fn smallest(&self) -> u32 {
         self.memory[SMALLEST] as u32
     }
 
@@ -94,6 +94,18 @@ impl<'a> Direct<'a> {
             level: self.memory[TABLE + 3 * r + 1] as u32,
             at: self.memory[TABLE + 3 * r + 2] as usize,
         }
+    }
+
+    /// The root that has this offset.
+    #[inline]
+    pub(crate) fn root_of(&self, offset: u64) -> Option<Root> {
+        (0..self.memory[COUNT] as usize)
+            .map(|r| self.root(r))
+            .find(|root| {
+                offset
+                    .checked_sub(root.offset)
+                    .is_some_and(|d| d >> (root.level + self.smallest()) == 0)
+            })
     }
 
     /// The word at the top of root `r`.
@@ -207,14 +219,9 @@ impl<'a> Direct<'a> {
         change: impl FnOnce(Option<(u64, u64)>, u64, u32) -> Option<(u64, Option<(u64, u64)>)>,
     ) -> bool {
         let smallest = self.smallest();
-        let root = (0..self.memory[COUNT] as usize)
-            .map(|r| self.root(r))
-            .find(|root| {
-                b.offset
-                    .checked_sub(root.offset)
-                    .is_some_and(|d| d >> (root.level + smallest) == 0)
-            });
-        let Some(root) = root else { return false };
+        let Some(root) = self.root_of(b.offset) else {
+            return false;
+        };
         let Some(mut level) = b.order.checked_sub(smallest).filter(|&l| l <= root.level) else {
             return false;
         };

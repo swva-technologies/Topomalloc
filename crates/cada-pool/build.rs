@@ -50,6 +50,7 @@ fn main() {
     Core {
         prefix: "cada_pool",
         modules: &["Word", "Index", "IndexUpdate", "Pool", "PoolStart"],
+        borrowed: &[],
         calls: CALLS,
     }
     .link();

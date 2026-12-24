@@ -17,14 +17,24 @@ fn main() -> Result<(), Box<dyn Error>> {
         root.join("lean/Cada/Spec"),
         here.join("PoolVectors.lean"),
         here.join("TreeVectors.lean"),
+        here.join("HeapVectors.lean"),
         script.clone(),
     ] {
         println!("cargo::rerun-if-changed={}", input.display());
     }
-    lake(&root, &["build", "Cada.Spec.Pool", "Cada.Spec.BlockTree"])?;
+    lake(
+        &root,
+        &[
+            "build",
+            "Cada.Spec.Pool",
+            "Cada.Spec.BlockTree",
+            "Cada.Spec.Heap",
+        ],
+    )?;
     for (generator, vectors) in [
         ("PoolVectors.lean", "pool.vectors"),
         ("TreeVectors.lean", "tree.vectors"),
+        ("HeapVectors.lean", "heap.vectors"),
     ] {
         let generator = here.join(generator);
         let generator = generator.to_str().ok_or("the path is not UTF-8")?;

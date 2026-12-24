@@ -10,7 +10,7 @@ Cada holds the proved memory allocator cores for Odo, a virtual machine monitor
 for the seLe4n microkernel: a block tree, a slot pool and a region heap. They are
 specified and proved in Lean 4, compiled to C and linked into Rust.
 Cada supplies the mechanism; Odo supplies the policy and every kernel call.
-Lean 4.28.0, workspace version `0.6.2`.
+Lean 4.28.0, workspace version `0.6.3`.
 
 The project was called TopoMalloc until 0.6.0. Its general-purpose
 Linux allocator was retired in 0.5.0. Commit `bd318a8` is the last with its code. Do
@@ -44,8 +44,8 @@ Lean, because it compiles the cores. The run in `image` is skipped with a notice
   Never weaken it quietly.
 - **The running code is the proved code.** Never write a core twice, as Rust beside a
   Lean model. A core is `lean/Cada/Core/`, its proof `lean/Cada/Refinement/`, and its
-  safe Rust face `crates/cada-<core>`. The Rust pool and tree in `crates/cada-image` exist only
-  to compare instruction counts; nothing may use it.
+  safe Rust face `crates/cada-<core>`. The Rust versions in `crates/cada-image` exist only
+  to compare instruction counts; nothing may use them.
 - **A core allocates nothing, never panics, and is total on every input,** with steps
   bounded by its configuration.
 - **No external crates in a core's Rust face,** dev-dependencies included. It is

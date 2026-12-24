@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Proved allocator cores for Odo
 
-**Status (2026-12-24, v0.6.2):** specifications written and every statement below
-proved. The pool and the block tree run: each is proved to match its specification and
-linked into Rust. The region heap has no running core yet. The Linux allocator that this repository used
-to hold was retired in 0.5.0 (decision D9).
+**Status (2026-12-24, v0.6.3):** specifications written and every statement below
+proved. All three cores run: each is proved to match its specification and linked into
+Rust. The hand-back to Odo is next. The Linux allocator that this repository used to hold
+was retired in 0.5.0 (decision D9).
 
 ## Purpose
 
@@ -57,7 +57,7 @@ capabilities and every seLe4n system call. Nothing here depends on seLe4n.
 | `lean/CadaAudit/Examples.lean` | small runs, checked at build time |
 | `lean/CadaAudit/Audit.lean` | fails the build on another axiom, another import, a proof imported by a specification, or a file nothing imports |
 | `lean/CadaAudit/Compiled.lean` | fails the build if a core compiles to an allocation, a reference count or a call out |
-| `crates/cada-pool`, `crates/cada-tree` | the Rust faces of the pool and the block tree |
+| `crates/cada-pool`, `crates/cada-tree`, `crates/cada-heap` | the Rust faces of the cores |
 | `crates/build` | the build they share, which links each core by itself |
 | `crates/cada-image` | the test program: replay and instruction counts |
 
@@ -267,6 +267,96 @@ replayed on the host and on the emulated target.
 | An allocation within its class budget succeeds | `alloc_within_budget` |
 | Small sizes round to exactly 8 bytes | `alloc_small_exact` |
 
+### The region heap that runs
+
+The running heap is `Cada.Core.Heap`. Names below are in `Cada.Core.Heap` too; the proofs
+are in `lean/Cada/Refinement/Heap.lean`.
+
+| Fact | Theorem |
+|------|---------|
+| Each call takes a heap that stands for a state to one that stands for the state after the specification's step, and answers what it answers, on every argument | `alloc_eq`, `free_eq`, `usableSize_eq` |
+| So does any sequence of calls | `run_eq` |
+| Starting does what the specification does, or says why not | `start_eq` |
+| No access leaves the heap's memory | by type: `Mem.get` and `Mem.set` take the proof |
+| The words always hold a well-formed heap | by type: `Heap.wf` |
+
+`Heap.Stands h s` says that the memory `h` stands for the specification's state `s`. The
+other two cores have a function from the words to the state. Here it is a relation,
+because the words do not record the order of the slabs, on which no answer depends.
+`Repr.inv` gives the specification's invariant for every state that a heap stands for, so
+every theorem in the table above holds of the running heap.
+
+**Limits.** Those of the block tree, pages of at least 512 bytes, and an alignment order of
+at most 63. `start` refuses anything else.
+
+**C ABI.** Each call takes the heap's memory and returns the same pointer. Its status is in
+word 0: 0 done, 1 bad configuration, 2 bad alignment, 3 exhausted, 5 not live, 6 too little
+memory, 7 budgets that do not fit.
+
+| Function | Answer |
+|----------|--------|
+| `cada_heap_start(align_order, words, tree)` | |
+| `cada_heap_alloc(heap, size, align)` | words 2 and 3: the offset and the usable size |
+| `cada_heap_free(heap, offset)` | |
+| `cada_heap_usable_size(heap, offset)` | word 3: the usable size |
+
+Before `cada_heap_start`, the caller starts a block tree with `cada_tree_start` over the
+same `words` of memory, and makes no other call on it. The tree's words end at word `e`.
+Then it writes, for each class `c` of 512, the order of its slabs in word `e + 1 + 5c` and
+its budget in word `e + 3 + 5c`.
+
+**Rust.** `cada_heap::Heap<'a>`: `start`, `alloc`, `free`, `usable_size`, and
+`Config::words`. `start` asks the caller for a slab order and a budget for each small size.
+The crate depends on `cada-tree`, whose core it calls, and on nothing else.
+
+**For Lean's runtime.** `lean_alloc_small(size)` is `alloc(size, 8)`, `lean_free_small` is
+`free(offset)` and `lean_small_mem_size` is `usable_size(offset)`. Odo turns offsets into
+addresses.
+
+**Bookkeeping.** With `e` words of tree and pages of `2^p` bytes, the heap needs
+`8 * (e + 2561 + (e / 2) * (5 + 2^(p - 9)))` bytes, the tree's included. The compiled core
+is 4,704 bytes of code and no data, with the parts of the block tree that it calls.
+
+| Region | Page | Bytes |
+|--------|------|------:|
+| 1 MiB | 4 KiB | 51,696 |
+| 4 MiB | 4 KiB | 143,856 |
+| 16 MiB | 4 KiB | 512,496 |
+| 16 MiB | 16 KiB | 341,232 |
+| 64 MiB | 4 KiB | 1,987,056 |
+
+**Work per call.** A small `alloc` reads the slab's bits until it finds a free slot, at
+most 1,024 words, and never searches a second slab. When its class has no slab with a free
+slot, it first takes a block and sets up at most 1,024 words. A large `alloc` is one `take`
+of the block tree. `free` and `usable_size` read each root at most once and at most 31
+nodes above the page. `free` then gives back at most one block. `start` works once over
+the words that it needs, passes over the classes 64 times, and takes a block for each slab
+of a budget.
+
+**Instructions per call.** Measured as for the pool, on a region of 16 MiB in pages of
+4 KiB with slabs of one page. Slabs of 64-byte objects are kept by a budget, so those rows
+make and end no slab. Objects of 2,048 bytes come two to a slab.
+
+| Call | Compiled from Lean | Written in Rust |
+|------|-------------------:|----------------:|
+| `alloc` of 64 bytes, with a slab | 149.2 | 108.4 |
+| `free` of 64 bytes, its slab kept | 188.2 | 182.8 |
+| `usable_size` of 64 bytes | 167.0 | 139.0 |
+| `free`, refused | 147.0 | 123.0 |
+| `alloc` of 2,048 bytes, half need a slab | 724.1 | 860.7 |
+| `free` of 2,048 bytes, half end a slab | 337.0 | 406.5 |
+| `alloc` of 8,192 bytes | 1,077.3 | 1,354.1 |
+| `free` of 8,192 bytes | 418.0 | 504.0 |
+
+The core costs more where little work is done: each call finds again where the tree's words
+end, which the Rust version keeps in a field, and answers in memory. CI allows the heap 48
+instructions over the Rust version, not the 16 of the other two, because the heap serves
+setup and control work only.
+
+What is trusted is what the pool trusts, and that the caller of `cada_heap_start` passes a
+block tree that has just started; `cada_heap::Heap::start` does so. 5,336 calls answered by
+the specification are replayed on the host and on the emulated target.
+
 Every operation is a total function, and `exec_refused` and `exec_invariant` in
 each namespace cover every request, valid or not.
 
@@ -290,7 +380,8 @@ they hold, which the brief did not spell out.
 5. **A tagged slot retires after 2^48 releases.** A theorem that a tagged pool is
    never exhausted needs a bound on releases; `no_retirement_before` takes one.
    The heap's slabs are plain pools and never retire, so budgets do not erode. The
-   running pool is tagged only; plain pools come with the heap's core.
+   running pool is tagged only. The running heap keeps its slabs' slots itself, as one bit
+   each.
 6. **Handles must not outlive their pool.** A pool started again over the same
    memory counts from generation 0.
 7. **`take_many(k)` may return fewer than `k`.** It returns what is free up to `k`
@@ -308,15 +399,15 @@ they hold, which the brief did not spell out.
 | 1 | Specifications and theorem statements | done | Y1, Lake part |
 | 2 | Pool: core, refinement, Rust face, tests, allocation gate | done | Y1 crates, Y2 |
 | 3 | Block tree: the same | done | Y3 |
-| 4 | Region heap: the same | next | Y4 |
-| 5 | Instructions per call on AArch64, beside the same operation in plain Rust | pool and block tree done; the heap's core | |
-| 6 | Hand back to Odo | 5 | |
+| 4 | Region heap: the same | done | Y4 |
+| 5 | Instructions per call on AArch64, beside the same operation in plain Rust | done | |
+| 6 | Hand back to Odo | next | |
 
 Odo's VM2.8 confirmed how a Lean core is linked into Rust; see decision D11.
 
-### Owed by each running core
+### What each running core must have
 
-The pool and the block tree meet these. The region heap still owes them.
+All three meet these.
 
 - A refinement proof from each core to its specification here.
 - A bound on machine work per call. The bounds above count tree steps, not

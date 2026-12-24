@@ -25,6 +25,9 @@ pub(crate) struct Core {
     pub(crate) prefix: &'static str,
     /// The Lean modules with code that runs.
     pub(crate) modules: &'static [&'static str],
+    /// The modules of another core that this one calls. They are part of the check
+    /// that it stands alone, but that core's own crate links them.
+    pub(crate) borrowed: &'static [&'static str],
     /// Every call of the core.
     pub(crate) calls: &'static [Call],
 }
@@ -70,7 +73,7 @@ impl Core {
         turn.lock()?;
         let mut lake = Command::new("lake");
         lake.arg("build").current_dir(&root);
-        for module in self.modules {
+        for module in self.modules.iter().chain(self.borrowed) {
             lake.arg(format!("Cada.Core.{module}:c"));
         }
         run(&mut lake)?;
@@ -85,12 +88,11 @@ impl Core {
         for module in self.modules {
             objects.push(self.compile(&root, toolchain, &out, &target, module)?);
         }
-        self.link_alone(
-            toolchain,
-            &root.join("crates/build/alone.ld"),
-            &out,
-            &objects,
-        )?;
+        let mut whole = objects.clone();
+        for module in self.borrowed {
+            whole.push(self.compile(&root, toolchain, &out, &target, module)?);
+        }
+        self.link_alone(toolchain, &root.join("crates/build/alone.ld"), &out, &whole)?;
 
         let archive = out.join(format!("lib{}_core.a", self.prefix));
         if archive.exists() {

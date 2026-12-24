@@ -22,8 +22,24 @@ import Cada.Core.TreePlan
 import Cada.Core.TreeTake
 import Cada.Core.TreePlace
 import Cada.Core.TreeStart
+import Cada.Core.SlotBits
+import Cada.Core.Links
+import Cada.Core.HeapWords
+import Cada.Core.HeapLists
+import Cada.Core.HeapState
+import Cada.Core.HeapLocate
+import Cada.Core.HeapFind
+import Cada.Core.HeapMark
+import Cada.Core.HeapSlab
+import Cada.Core.HeapTake
+import Cada.Core.HeapAlloc
+import Cada.Core.HeapFree
+import Cada.Core.HeapStart
+import Cada.Core.HeapReserve
+import Cada.Core.Heap
 import Cada.Refinement.Pool
 import Cada.Refinement.BlockTree
+import Cada.Refinement.Heap
 
 /-!
 # Proved allocator cores
@@ -34,8 +50,8 @@ kernel, and share two primitives: a block tree (a buddy allocator), a slot pool
 
 `Spec` says what each must do, as executable definitions. `Theorems` proves the
 promised properties of those definitions. `Core` is the code that runs, compiled to
-C, and `Refinement` proves that it does what `Spec` says. The pool and the
-block tree have cores; the heap comes next, as `planning/ALLOC_CORES.md` says.
+C, and `Refinement` proves that it does what `Spec` says. All three have
+running cores.
 
 Read `CadaAudit/Surface.lean` first: it restates every promised theorem.
 -/

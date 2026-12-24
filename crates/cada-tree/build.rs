@@ -53,6 +53,7 @@ fn main() {
             "TreePlace",
             "TreeStart",
         ],
+        borrowed: &[],
         calls: CALLS,
     }
     .link();
