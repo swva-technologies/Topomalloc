@@ -3,7 +3,7 @@
 //!
 //! Reads the committed golden table `size-classes.json`, validates every
 //! mathematical invariant the proofs depend on (Section 9.3 / 9.5 of `SPEC.md`),
-//! and emits `lean/TopoMalloc/Generated/SizeClasses.lean`.
+//! and emits `lean/CadaTable/Generated/SizeClasses.lean`.
 //!
 //! `xtask gen` runs this; `xtask gen --check` (and CI gate G-table) re-runs it
 //! and fails on any drift from the committed output, so no table value is ever
@@ -33,7 +33,7 @@ impl Paths {
     fn defaults() -> Self {
         Self {
             golden: PathBuf::from("tools/size-class-gen/size-classes.json"),
-            out_lean: PathBuf::from("lean/TopoMalloc/Generated/SizeClasses.lean"),
+            out_lean: PathBuf::from("lean/CadaTable/Generated/SizeClasses.lean"),
         }
     }
 }
@@ -145,8 +145,8 @@ fn emit_lean(t: &Table) -> String {
     let mut s = String::new();
     s.push_str("-- SPDX-License-Identifier: MIT\n");
     s.push_str(&format!("-- {GEN_BANNER}\n"));
-    s.push_str("import TopoMalloc.SizeClass\n\n");
-    s.push_str("namespace TopoMalloc.Generated\n\n");
+    s.push_str("import CadaTable.SizeClass\n\n");
+    s.push_str("namespace CadaTable.Generated\n\n");
     s.push_str(&format!("def pageSize : Nat := {}\n", t.page_size));
     s.push_str(&format!("def quantum : Nat := {}\n", t.quantum));
     s.push_str(&format!("def tinyMin : Nat := {}\n", t.tiny_min));
@@ -171,7 +171,7 @@ fn emit_lean(t: &Table) -> String {
         "def sizeToClass : List Nat := [{}]\n\n",
         lut.join(", ")
     ));
-    s.push_str("end TopoMalloc.Generated\n");
+    s.push_str("end CadaTable.Generated\n");
     s
 }
 
@@ -263,7 +263,7 @@ mod tests {
     fn emitter_is_deterministic() {
         let t = Table::validate(trivial_golden()).expect("valid");
         assert_eq!(emit_lean(&t), emit_lean(&t));
-        assert!(emit_lean(&t).contains("TopoMalloc.Generated"));
+        assert!(emit_lean(&t).contains("CadaTable.Generated"));
         assert!(emit_lean(&t).contains("hugeThreshold"));
         assert!(emit_lean(&t).contains("maxAlign"));
     }

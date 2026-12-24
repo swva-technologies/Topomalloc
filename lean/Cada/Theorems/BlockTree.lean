@@ -1,16 +1,16 @@
 -- SPDX-License-Identifier: MIT
-import AllocCore.Theorems.Tree
+import Cada.Theorems.Tree
 
 /-!
 # Block tree: theorems
 
-The properties `AllocCore.Spec.BlockTree` promises, over the whole state:
+The properties `Cada.Spec.BlockTree` promises, over the whole state:
 geometry, conservation, what each step does and when it is refused, that a
 refusal is true, and that the caller's loop ends within the configuration's
 bound.
 -/
 
-namespace AllocCore.BlockTree
+namespace Cada.BlockTree
 
 open Tree
 
@@ -921,4 +921,4 @@ theorem take_ok_iff {s : State} (hs : s.Invariant) (k : Nat) :
       · exact absurd hb h
     · exact ⟨b, s', rfl⟩
 
-end AllocCore.BlockTree
+end Cada.BlockTree

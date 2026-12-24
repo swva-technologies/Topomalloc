@@ -1,13 +1,13 @@
 -- SPDX-License-Identifier: MIT
-import AllocCore.Spec.Block
-import AllocCore.Spec.BlockTree
-import AllocCore.Spec.Pool
-import AllocCore.Spec.Heap
-import AllocCore.Theorems.Tree
-import AllocCore.Theorems.BlockTree
-import AllocCore.Theorems.Placement
-import AllocCore.Theorems.Pool
-import AllocCore.Theorems.Heap
+import Cada.Spec.Block
+import Cada.Spec.BlockTree
+import Cada.Spec.Pool
+import Cada.Spec.Heap
+import Cada.Theorems.Tree
+import Cada.Theorems.BlockTree
+import Cada.Theorems.Placement
+import Cada.Theorems.Pool
+import Cada.Theorems.Heap
 
 /-!
 # Proved allocator cores
@@ -20,5 +20,5 @@ kernel, and share two primitives: a block tree (a buddy allocator), a slot pool
 promised properties of those definitions. The running cores and their proofs of
 refinement come later; `planning/ALLOC_CORES.md` has the order.
 
-Read `AllocCoreAudit/Surface.lean` first: it restates every promised theorem.
+Read `CadaAudit/Surface.lean` first: it restates every promised theorem.
 -/

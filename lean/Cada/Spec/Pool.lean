@@ -16,7 +16,7 @@ A pool is one of two kinds:
   a non-`Copy` value. The region heap's slabs are plain pools.
 -/
 
-namespace AllocCore.Pool
+namespace Cada.Pool
 
 /-- Most slots a pool may have: an index is 16 bits. -/
 def maxCapacity : Nat := 2 ^ 16
@@ -246,4 +246,4 @@ def releases (s : State) : List Request → Nat
   | r :: rest =>
     (if (exec s r).2 = .done then 1 else 0) + releases (exec s r).1 rest
 
-end AllocCore.Pool
+end Cada.Pool

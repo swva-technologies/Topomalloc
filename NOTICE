@@ -1,11 +1,13 @@
-TopoMalloc
-==========
+Cada
+====
 
-Copyright (c) 2026 The TopoMalloc Authors.
+Copyright (c) 2026 The Cada Authors.
 
 Everything in this repository is licensed under the MIT license (see `LICENSE`).
 Every source and configuration file carries an `SPDX-License-Identifier: MIT`
 header, and CI enforces it (`cargo xtask lint`).
+
+The project was called TopoMalloc until version 0.6.0.
 
 Versions up to 0.4.5 also contained components under GPL-3.0-or-later: a seLe4n
 backend, a Lean model of seLe4n, and a vendored copy of the seLe4n ABI crates. They

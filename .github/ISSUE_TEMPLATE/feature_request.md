@@ -14,6 +14,6 @@ labels: enhancement
 ## Proposal
 
 <!-- Which core does it touch? Does it change a promised statement in
-lean/AllocCoreAudit/Surface.lean or a decision in docs/DECISIONS.md? -->
+lean/CadaAudit/Surface.lean or a decision in docs/DECISIONS.md? -->
 
 ## Alternatives considered

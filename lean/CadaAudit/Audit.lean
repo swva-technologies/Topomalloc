@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT
 import Lean
-import AllocCore
+import Cada
 
 /-!
 # Audit of the proved allocator cores
@@ -8,34 +8,34 @@ import AllocCore
 Elaborating this file fails unless all of this holds, read from Lean's own
 environment and never from source text:
 
-* **Axioms.** Every declaration in an `AllocCore` module rests on `propext`,
+* **Axioms.** Every declaration in a `Cada` module rests on `propext`,
   `Classical.choice` and `Quot.sound` at most. That rules out `sorry`, a stray
   `axiom` and `native_decide`.
-* **Imports.** Everything an `AllocCore` module reaches is `Init`, `Std` or
-  `AllocCore`.
+* **Imports.** Everything a `Cada` module reaches is `Init`, `Std` or
+  `Cada`.
 * **Layers.** `Spec` imports nothing above `Spec`, so a specification cannot be
   written in terms of what is proved about it. A module in no known layer is
   refused.
-* **Coverage.** Every file under `lean/AllocCore/` is a module this audit
+* **Coverage.** Every file under `lean/Cada/` is a module this audit
   loaded.
 
 `cargo xtask lean` elaborates it every time: a cached build would not notice a
 new file that nothing imports.
 -/
 
-namespace AllocCoreAudit
+namespace CadaAudit
 
 open Lean Elab Command
 
 /-- The axioms a proof may rest on. -/
 def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
-/-- The layer of an `AllocCore` module, or `none` in no known layer. -/
+/-- The layer of a `Cada` module, or `none` in no known layer. -/
 def moduleLayer? : Name → Option Nat
-  | `AllocCore => some 2
+  | `Cada => some 2
   | n => match n.components with
-    | `AllocCore :: `Spec :: _ => some 0
-    | `AllocCore :: `Theorems :: _ => some 1
+    | `Cada :: `Spec :: _ => some 0
+    | `Cada :: `Theorems :: _ => some 1
     | _ => none
 
 /-- The module a source path under `root` names. -/
@@ -54,12 +54,12 @@ run_cmd do
   let mut mineDecls : Array Name := #[]
   for i in (List.range names.size).reverse do
     let name := names[i]!
-    let mine := name.getRoot == `AllocCore
+    let mine := name.getRoot == `Cada
     unless mine || reached.contains name do continue
     for imp in env.header.moduleData[i]!.imports do
       reached := reached.insert imp.module
-    unless [`Init, `Std, `AllocCore].contains name.getRoot do
-      violations := violations.push s!"{name} is reachable from AllocCore"
+    unless [`Init, `Std, `Cada].contains name.getRoot do
+      violations := violations.push s!"{name} is reachable from Cada"
     unless mine do continue
     let some layer := moduleLayer? name
       | violations := violations.push s!"{name} is in no known layer"
@@ -82,16 +82,16 @@ run_cmd do
         unless allowedAxioms.contains ax do
           violations := violations.push s!"{decl} depends on {ax}"
   if audited = 0 then
-    violations := violations.push "no AllocCore declarations found: the audit read nothing"
+    violations := violations.push "no Cada declarations found: the audit read nothing"
   let src : System.FilePath := "lean"
-  let files := (← System.FilePath.walkDir (src / "AllocCore")).filter (·.extension == some "lean")
+  let files := (← System.FilePath.walkDir (src / "Cada")).filter (·.extension == some "lean")
   if files.isEmpty then
-    violations := violations.push "no Lean files found under lean/AllocCore"
+    violations := violations.push "no Lean files found under lean/Cada"
   for file in files do
     unless names.contains (moduleOfPath src file) do
-      violations := violations.push s!"{file} is not imported from AllocCore.lean"
+      violations := violations.push s!"{file} is not imported from Cada.lean"
   unless violations.isEmpty do
-    throwError m!"AllocCore audit failed:\n{"\n".intercalate violations.toList}"
-  logInfo m!"AllocCore audit: {audited} declarations, standard axioms and Init/Std imports only"
+    throwError m!"Cada audit failed:\n{"\n".intercalate violations.toList}"
+  logInfo m!"Cada audit: {audited} declarations, standard axioms and Init/Std imports only"
 
-end AllocCoreAudit
+end CadaAudit

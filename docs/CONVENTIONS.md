@@ -3,12 +3,12 @@
 
 ## Proofs
 
-- No `sorry`, `admit`, `axiom` or `native_decide`. `AllocCore` builds with warnings
+- No `sorry`, `admit`, `axiom` or `native_decide`. `Cada` builds with warnings
   as errors, and its audit allows only `propext`, `Classical.choice` and
   `Quot.sound`.
-- `AllocCore` imports only `Init` and `Std`. Specifications never import proofs.
-- Every declaration in `AllocCore` has a docstring. `autoImplicit` is off.
-- A promised statement is restated in `lean/AllocCoreAudit/Surface.lean` in terms a
+- `Cada` imports only `Init` and `Std`. Specifications never import proofs.
+- Every declaration in `Cada` has a docstring. `autoImplicit` is off.
+- A promised statement is restated in `lean/CadaAudit/Surface.lean` in terms a
   reader can check without the library's lemmas. Change it only in a pull request
   that says so. A statement that turns out false is reported, never weakened
   quietly.
@@ -33,7 +33,7 @@ These bind the cores when they are written. See
 
 ## Generated table
 
-`lean/TopoMalloc/Generated/SizeClasses.lean` is generated from
+`lean/CadaTable/Generated/SizeClasses.lean` is generated from
 `tools/size-class-gen/size-classes.json`. Never edit it by hand: edit the JSON and
 run `cargo xtask gen`. CI fails on any difference.
 

@@ -8,7 +8,7 @@
 > **Retired.** This specification describes the Linux allocator, removed in version 0.5.0; commit `bd318a8` is the
 > last with its code. Paths and theorem names below refer to that commit, except the size-class table (§9), whose
 > generator and proofs remain. The proved cores for Odo are specified in [`ALLOC_CORES.md`](ALLOC_CORES.md) and
-> `lean/AllocCore/`.
+> `lean/Cada/`.
 
 ## Document control
 

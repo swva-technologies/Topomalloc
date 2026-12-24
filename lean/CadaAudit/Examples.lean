@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
-import AllocCore
+import Cada
 
 /-!
 # The specifications, run
@@ -9,9 +9,9 @@ something: valid configurations exist, calls succeed, and the refusals named in
 the specifications occur. A run that changes its answer fails the build.
 -/
 
-namespace AllocCoreAudit.Examples
+namespace CadaAudit.Examples
 
-open AllocCore
+open Cada
 
 /-- `Except` values are compared below; core gives them no `DecidableEq`. -/
 instance {ε α : Type} [DecidableEq ε] [DecidableEq α] : DecidableEq (Except ε α)
@@ -122,4 +122,4 @@ def calls (s : Heap.State) : List Heap.Request → List Heap.Reply
        .refused .badAlign, .size 8, .done, .refused .notLive, .refused .notLive,
        .allocated ⟨0, 16⟩]
 
-end AllocCoreAudit.Examples
+end CadaAudit.Examples

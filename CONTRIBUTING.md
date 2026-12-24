@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: MIT -->
-# Contributing to TopoMalloc
+# Contributing to Cada
 
 The rules are in [`CLAUDE.md`](CLAUDE.md) and
 [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md); they bind people and agents alike.
@@ -13,7 +13,7 @@ CI and developers run the same commands.
 ```sh
 cargo xtask setup           # install the pinned Lean toolchain
 cargo xtask ci              # the exact sequence CI runs
-cargo xtask lean            # build the Lean libraries, run `lake exe check` and the AllocCore audit
+cargo xtask lean            # build the Lean libraries, run `lake exe check` and the Cada audit
 cargo xtask gen [--check]   # regenerate or verify the size-class table
 cargo xtask test
 cargo xtask fmt --check

@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
-import AllocCore
+import Cada
 
 /-!
 # What the allocator cores promise
@@ -13,14 +13,14 @@ break it, so "for every state with the invariant" covers every state a caller
 can reach.
 -/
 
-namespace AllocCoreAudit
+namespace CadaAudit
 
-open AllocCore
+open Cada
 
 /-! ## A. Block tree -/
 
 section BlockTree
-open AllocCore.BlockTree
+open Cada.BlockTree
 
 variable {c : Config} {s s' : State}
 
@@ -142,7 +142,7 @@ end BlockTree
 /-! ## B. Pool -/
 
 section Pool
-open AllocCore.Pool
+open Cada.Pool
 
 variable {s s' : State}
 
@@ -205,7 +205,7 @@ end Pool
 /-! ## C. Region heap -/
 
 section Heap
-open AllocCore.Heap
+open Cada.Heap
 
 variable {s s' : State}
 
@@ -286,4 +286,4 @@ example {size : Nat} {span : Span} (hpos : 0 < size) (hmax : size ≤ 4096)
 
 end Heap
 
-end AllocCoreAudit
+end CadaAudit

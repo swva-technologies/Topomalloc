@@ -5,10 +5,10 @@ predicates. The theorems about the table take these as hypotheses, because the
 table is too large for the kernel to reduce. A table that breaks one makes this
 exit non-zero.
 -/
-import TopoMalloc
+import CadaTable
 
-open TopoMalloc
-open TopoMalloc.Generated
+open CadaTable
+open CadaTable.Generated
 
 /-- The generated table passes the Lean §9.3/§9.5 predicate, its emitted lookup is sound
 (`coversAllB`) and minimal (`minimalLookupB`) for every small request, it satisfies the §9.4

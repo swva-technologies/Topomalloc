@@ -3,7 +3,7 @@
 Byte ranges, for the slab layout lemmas of the size-class table. The fields are
 literal `Nat`, because `omega` does not see through type aliases.
 -/
-namespace TopoMalloc
+namespace CadaTable
 
 /-- A half-open byte range `[base, base + len)`. `base` is a byte address, `len`
 a byte count. -/
@@ -28,4 +28,4 @@ theorem disjoint_of_adjacent {a b : Range} (h : a.stop ≤ b.base) : Disjoint a 
 
 end Range
 
-end TopoMalloc
+end CadaTable
