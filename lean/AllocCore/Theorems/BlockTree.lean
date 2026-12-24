@@ -107,7 +107,17 @@ theorem free_geometry {s : State} (hs : s.Invariant) {b : Block} (hb : b ∈ s.f
 
 theorem roots_pairwise {s : State} (hs : s.Invariant) :
     s.roots.Pairwise fun p q => p.1.Disjoint q.1 :=
-  List.pairwise_map.mp hs.1.2
+  (List.pairwise_map.mp hs.1.2).imp Or.inl
+
+/-- Free leaves are listed by increasing offset, over all roots. -/
+theorem free_pairwise {s : State} (hs : s.Invariant) : s.free.Pairwise Block.Before := by
+  unfold State.free
+  rw [List.pairwise_flatMap]
+  refine ⟨fun p hp => free_sorted p.2 (hs.root hp).1 (hs.root hp).2, ?_⟩
+  refine (List.pairwise_map.mp hs.1.2).imp_of_mem fun {p q} hp hq hpq a ha b hb => ?_
+  have h1 := free_within p.2 (hs.root hp).1 (hs.root hp).2 a ha
+  have h2 := free_within q.2 (hs.root hq).1 (hs.root hq).2 b hb
+  exact Nat.le_trans h1.2.1 (Nat.le_trans hpq h2.1)
 
 /-- Live blocks are pairwise disjoint. -/
 theorem live_pairwise {s : State} (hs : s.Invariant) : s.live.Pairwise Block.Disjoint := by
@@ -360,6 +370,36 @@ theorem bestFit_none {k : Nat} : ∀ {bs : List Block}, bestFit k bs = none ↔
         · exact hk
         · exact this c hc
 
+/-- Among blocks of the chosen order, the one listed first is chosen. -/
+theorem bestFit_lowest {k : Nat} : ∀ {bs : List Block} {b : Block}, bs.Pairwise Block.Before →
+    bestFit k bs = some b → ∀ c ∈ bs, c.order = b.order → b.offset ≤ c.offset := by
+  intro bs
+  induction bs with
+  | nil => intro b _ h; simp [bestFit] at h
+  | cons a rest ih =>
+    intro b hp h c hc ho
+    obtain ⟨ha, hp⟩ := List.pairwise_cons.mp hp
+    have hk := (bestFit_some h).2.1
+    unfold bestFit at h
+    split at h
+    · rename_i d hd
+      split at h
+      · cases h
+        rcases List.mem_cons.mp hc with rfl | hc
+        · exact Nat.le_refl _
+        · exact Nat.le_trans (Nat.le_add_right _ _) (ha c hc)
+      · rename_i hh
+        cases h
+        rcases List.mem_cons.mp hc with rfl | hc
+        · omega
+        · exact ih hp hd c hc ho
+    · split at h
+      · cases h
+        rcases List.mem_cons.mp hc with rfl | hc
+        · exact Nat.le_refl _
+        · exact Nat.le_trans (Nat.le_add_right _ _) (ha c hc)
+      · cases h
+
 theorem State.region_some {s : State} (hs : s.Invariant) {k : Nat} {r : Block} {v : Tree}
     (h : s.region k = some (r, v)) :
     r.order = k ∧ v.isFree ∧ v.WellFormed s.minOrder k ∧ s.Available r := by
@@ -385,6 +425,39 @@ theorem State.region_isSome {s : State} {k : Nat} {p : Block × Tree} (hp : p �
   unfold State.region
   rw [List.findSome?_isSome_iff]
   exact ⟨p, hp, h⟩
+
+/-- With no free leaf of order `k` or more, the region found is the lowest free
+aligned block of that order. -/
+theorem State.region_lowest {s : State} (hs : s.Invariant) {b r : Block} {v : Tree}
+    (hn : bestFit b.order s.free = none) (h : s.region b.order = some (r, v))
+    (ha : s.Available b) : r.offset ≤ b.offset := by
+  obtain ⟨hal, ⟨q, hq, hi⟩, hl⟩ := ha
+  obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hq
+  obtain ⟨hw, hd⟩ := hs.root hp
+  rcases available_found p.2 hw hd (Nat.dvd_of_mod_eq_zero hal) hi.1 hi.2
+    (fun l h => hl l (mem_live.mpr ⟨p, hp, h⟩)) with ⟨f, hf, hk⟩ | ⟨r', v', hr', hle⟩
+  · exact absurd hk (bestFit_none.mp hn f (mem_free.mpr ⟨p, hp, hf⟩))
+  · obtain ⟨as, x, bs, hsplit, hx, has⟩ := List.findSome?_eq_some_iff.mp h
+    have hxm : x ∈ s.roots := by rw [hsplit]; simp
+    have hx' := (region_spec x.2 (hs.root hxm).1 (hs.root hxm).2 hx).2.1
+    have hpw := List.pairwise_map.mp hs.1.2
+    rw [hsplit] at hp hpw
+    rcases List.mem_append.mp hp with hp | hp
+    · have := has p hp
+      dsimp only at this
+      rw [hr'] at this
+      cases this
+    · rcases List.mem_cons.mp hp with rfl | hp
+      · dsimp only at hx
+        rw [hr'] at hx
+        cases hx
+        exact hle
+      · have h1 := (List.pairwise_cons.mp (List.pairwise_append.mp hpw).2.1).1 p hp
+        have h2 := hi.1
+        have := Nat.two_pow_pos r.order
+        simp only [Block.Before, Block.stop, Block.size] at h1
+        unfold Within at hx'
+        omega
 
 /-- What the planner looks for exists exactly when a free aligned block of
 order `k` does. -/
@@ -416,7 +489,8 @@ theorem found_iff_available {s : State} (hs : s.Invariant) (k : Nat) :
       rw [Option.isSome_iff_ne_none]
       intro hn
       exact bestFit_none.mp hn f (mem_free.mpr ⟨p, hp, hf⟩) hk
-    · exact Or.inr (State.region_isSome hp h)
+    · obtain ⟨r, v, h, -⟩ := h
+      exact Or.inr (State.region_isSome hp (by simp [h]))
 
 /-- Number of merges left in the chosen region. -/
 def State.mergesLeft (s : State) (k : Nat) : Nat :=
@@ -538,6 +612,57 @@ theorem plan_progress {s : State} (hs : s.Invariant) {k : Nat} {step : Step}
           · exact absurd g2 (bestFit_none.mp hb b (hf1.symm.subset (by simp [g1])))
         · have hr'' : State.region { s with roots := rs' } r.order = some (r, v') := hr'
           simp only [State.mergesLeft, hr'']; omega
+      · cases h
+
+/-- Which block the planner works on. A take or a split uses the smallest free
+leaf that is large enough, and the lowest among equals. A merge works inside the
+lowest free aligned block of the order asked for. -/
+theorem plan_lowest {s : State} (hs : s.Invariant) {k : Nat} {step : Step}
+    (h : plan s k = .ok step) :
+    match step with
+    | .take b => b.order = k ∧ b ∈ s.free ∧ ∀ f ∈ s.free, f.order = k → b.offset ≤ f.offset
+    | .split b => k < b.order ∧ b ∈ s.free ∧ ∀ f ∈ s.free, k ≤ f.order →
+        b.order < f.order ∨ b.order = f.order ∧ b.offset ≤ f.offset
+    | .merge p => ∃ r : Block, r.order = k ∧ s.Available r ∧ p.Inside r ∧
+        ∀ b : Block, b.order = k → s.Available b → r.offset ≤ b.offset
+    | .release _ => False := by
+  unfold plan at h
+  split at h
+  · cases h
+  · split at h
+    · rename_i b hb
+      obtain ⟨hmem, hkb, hmin⟩ := bestFit_some hb
+      have hlow := bestFit_lowest (free_pairwise hs) hb
+      split at h
+      · rename_i hbk
+        cases h
+        exact ⟨hbk, hmem, fun f hf ho => hlow f hf (ho.trans hbk.symm)⟩
+      · cases h
+        refine ⟨by omega, hmem, fun f hf hk => ?_⟩
+        rcases Nat.lt_or_eq_of_le (hmin f hf hk) with h | h
+        · exact Or.inl h
+        · exact Or.inr ⟨h, hlow f hf h.symm⟩
+    · rename_i hb
+      split at h
+      · rename_i p hp
+        cases h
+        obtain ⟨⟨r, v⟩, hr, hpv⟩ := Option.bind_eq_some_iff.mp hp
+        obtain ⟨hrk, hvf, hvw, ha⟩ := State.region_some hs hr
+        subst hrk
+        refine ⟨r, rfl, ha, ?_, fun b ho hb' => ?_⟩
+        · have hnodes : 0 < v.nodes := by
+            cases v with
+            | node => simp [nodes]
+            | live => simp [isFree] at hvf
+            | free => simp [firstMerge] at hpv
+          obtain ⟨p', v', h1, h2, -⟩ := firstMerge_progress v hvw
+            (Nat.dvd_of_mod_eq_zero ha.1) hvf hnodes
+          dsimp only at hpv
+          rw [hpv] at h1
+          cases h1
+          exact ⟨h2.1, h2.2.1⟩
+        · rw [← ho] at hb hr
+          exact State.region_lowest hs hb hr hb'
       · cases h
 
 /-- The planner refuses for one of two reasons, each true: the order is below

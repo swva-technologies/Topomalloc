@@ -79,6 +79,17 @@ example (hs : s.Invariant) (k : Nat) (r : Refusal) :
       (s.minOrder ≤ k ∧ (¬ ∃ b : Block, b.order = k ∧ s.Available b) ∧ r = .exhausted) :=
   plan_refuses_iff hs k r
 
+-- Ties go to the lowest offset. A take or split uses the smallest free block
+-- that is large enough; a merge works inside the lowest one that merging can make.
+example (hs : s.Invariant) {k : Nat} {step : Step} (h : plan s k = .ok step) :
+    match step with
+    | .take b => b.order = k ∧ b ∈ s.free ∧ ∀ f ∈ s.free, f.order = k → b.offset ≤ f.offset
+    | .split b => k < b.order ∧ b ∈ s.free ∧ ∀ f ∈ s.free, k ≤ f.order →
+        b.order < f.order ∨ b.order = f.order ∧ b.offset ≤ f.offset
+    | .merge p => ∃ r : Block, r.order = k ∧ s.Available r ∧ p.Inside r ∧
+        ∀ b : Block, b.order = k → s.Available b → r.offset ≤ b.offset
+    | .release _ => False := plan_lowest hs h
+
 -- With no call that can fail, what `take` hands out was available.
 example (hs : s.Invariant) {k : Nat} {b : Block} (h : take s k = .ok (b, s')) :
     s.minOrder ≤ k ∧ b.order = k ∧ s.Available b ∧ s'.Invariant ∧

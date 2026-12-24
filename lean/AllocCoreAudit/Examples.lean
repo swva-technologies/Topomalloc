@@ -41,6 +41,10 @@ def takes (s : BlockTree.State) : List Nat → List (Option Nat) × BlockTree.St
 
 #guard region.Valid
 
+-- Roots must be listed lowest first.
+#guard BlockTree.start ⟨12, [⟨4096, 12⟩, ⟨0, 12⟩]⟩ = .error .badConfig
+#guard (BlockTree.start ⟨12, [⟨0, 12⟩, ⟨4096, 12⟩]⟩).isOk
+
 /-- The empty 1 MiB region. -/
 def empty : BlockTree.State := ⟨12, [(⟨0, 20⟩, .free)]⟩
 

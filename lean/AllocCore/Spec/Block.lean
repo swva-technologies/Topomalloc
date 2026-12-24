@@ -28,6 +28,9 @@ def stop (b : Block) : Nat := b.offset + b.size
 /-- The two blocks share no byte. -/
 def Disjoint (a b : Block) : Prop := a.stop ≤ b.offset ∨ b.stop ≤ a.offset
 
+/-- Every byte of `a` comes before every byte of `b`. -/
+def Before (a b : Block) : Prop := a.stop ≤ b.offset
+
 /-- The offset is a multiple of the size. -/
 def Aligned (b : Block) : Prop := b.offset % b.size = 0
 
@@ -35,6 +38,7 @@ def Aligned (b : Block) : Prop := b.offset % b.size = 0
 def Inside (a b : Block) : Prop := b.offset ≤ a.offset ∧ a.stop ≤ b.stop
 
 instance (a b : Block) : Decidable (a.Disjoint b) := inferInstanceAs (Decidable (_ ∨ _))
+instance (a b : Block) : Decidable (a.Before b) := inferInstanceAs (Decidable (_ ≤ _))
 instance (b : Block) : Decidable b.Aligned := inferInstanceAs (Decidable (_ = _))
 instance (a b : Block) : Decidable (a.Inside b) := inferInstanceAs (Decidable (_ ∧ _))
 

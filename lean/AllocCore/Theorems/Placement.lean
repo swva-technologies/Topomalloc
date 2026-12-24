@@ -113,7 +113,7 @@ theorem fits_of_arrangement {c : Config} (hc : c.Valid) {demands : List Demand}
     rw [h1, ← ho]
     simp [bytes, List.filter_map, Function.comp_def, show Block.size = fun b => 2 ^ b.order from rfl]
   rw [key]
-  refine bytes_le_of_inside (hd.filter _) (hc.2.filter _) fun b hb => ?_
+  refine bytes_le_of_inside (hd.filter _) ((hc.2.imp Or.inl).filter _) fun b hb => ?_
   obtain ⟨hb, hk⟩ := List.mem_filter.mp hb
   obtain ⟨r, hr, hbr⟩ := hi b hb
   have := Block.Inside.order_le hbr

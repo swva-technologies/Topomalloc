@@ -99,7 +99,7 @@ end Tree
 structure Config where
   /-- Order of the smallest block. -/
   minOrder : Nat
-  /-- The roots, each a block the caller owns. -/
+  /-- The roots, each a block the caller owns, lowest offset first. -/
   roots : List Block
   deriving DecidableEq, Repr
 
@@ -107,11 +107,12 @@ structure Config where
 def offsetLimit : Nat := 2 ^ 64
 
 /-- What a configuration must satisfy: every root is aligned to its own size,
-at least the smallest order and inside the 64-bit range, and no two roots
-overlap. -/
+at least the smallest order and inside the 64-bit range, and the roots are
+listed by increasing offset without overlap. The order is what makes the first
+block found the lowest one. -/
 def Config.Valid (c : Config) : Prop :=
   (∀ r ∈ c.roots, r.Aligned ∧ c.minOrder ≤ r.order ∧ r.stop ≤ offsetLimit) ∧
-    c.roots.Pairwise Block.Disjoint
+    c.roots.Pairwise Block.Before
 
 instance (c : Config) : Decidable c.Valid := inferInstanceAs (Decidable (_ ∧ _))
 

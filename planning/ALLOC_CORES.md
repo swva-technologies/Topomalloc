@@ -75,6 +75,7 @@ Names are in the namespaces `AllocCore.BlockTree`, `AllocCore.Pool` and
 | An uncommitted or failed step changes nothing | `drive_spec`, `drive_finishes`, `exec_refused` |
 | `take` refuses only when no free block of that order exists, counting merges | `take_ok_iff`, `plan_refuses_iff`, `found_iff_available` |
 | `place` succeeds exactly when demand fits at every order | `place_ok_iff`, `place_spec`, `place_optimal` |
+| Ties go to the lowest offset (not in the brief) | `plan_lowest` |
 | Steps are bounded by the configuration | `drive_finishes` |
 | A caller can join it to a kernel model | `drive_simulates` |
 
@@ -115,7 +116,8 @@ they hold, which the brief did not spell out.
 1. **`place` also needs every demand to be at least the smallest block.** A smaller
    one is refused as `badOrder`. `place_optimal` adds that `place` succeeds
    whenever any arrangement exists.
-2. **Merging stays inside a root.** Two adjacent roots never become one larger
+2. **Roots are listed by increasing offset, and merging stays inside a root.** Any
+   other order is refused as `badConfig`. Two adjacent roots never become one larger
    block, so list each reserve as the largest power-of-two roots it holds.
 3. **Alignment is proved for offsets.** An address is aligned only if the region's
    base is. The heap's configuration states the base alignment (`alignOrder`) and

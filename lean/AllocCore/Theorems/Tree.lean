@@ -92,6 +92,19 @@ theorem free_within {m : Nat} (t : Tree) : ∀ {base o : Nat}, t.WellFormed m o 
     · exact (ihl hl (two_pow_dvd_pred hd) b hb).lower (by omega)
     · exact (ihu hu (dvd_upper hd) b hb).upper (by omega)
 
+/-- Free leaves are listed by increasing offset. -/
+theorem free_sorted {m : Nat} (t : Tree) : ∀ {base o : Nat}, t.WellFormed m o → 2 ^ o ∣ base →
+    (t.freeBlocks base o).Pairwise Block.Before := by
+  induction t with
+  | free => intros; simp [freeBlocks]
+  | live => intros; simp [freeBlocks]
+  | node l u ihl ihu =>
+    intro base o ⟨_, hl, hu⟩ hd
+    refine List.pairwise_append.mpr
+      ⟨ihl hl (two_pow_dvd_pred hd), ihu hu (dvd_upper hd), fun a ha b hb => ?_⟩
+    exact Nat.le_trans (free_within l hl (two_pow_dvd_pred hd) a ha).2.1
+      (free_within u hu (dvd_upper hd) b hb).1
+
 /-- Blocks of the two halves of a node share no byte. -/
 theorem halves_disjoint {m base o : Nat} {a b : Block} (ha : Within m base (o - 1) a)
     (hb : Within m (base + 2 ^ (o - 1)) (o - 1) b) : a.Disjoint b :=
@@ -392,11 +405,13 @@ theorem aligned_in_half {base o : Nat} {b : Block} (hd : 2 ^ o ∣ base)
   · right; exact Nat.mul_le_mul_left _ h
 
 /-- A free aligned block of order `k` exists only if a free leaf is at least
-that large or a wholly free region of that order can be merged. -/
+that large or a wholly free region of that order can be merged, and then the
+region found starts no later than the block. -/
 theorem available_found {m : Nat} {b : Block} (t : Tree) : ∀ {base o : Nat}, t.WellFormed m o →
     2 ^ o ∣ base → 2 ^ b.order ∣ b.offset → base ≤ b.offset →
     b.offset + 2 ^ b.order ≤ base + 2 ^ o → (∀ l ∈ t.liveBlocks base o, b.Disjoint l) →
-    (∃ f ∈ t.freeBlocks base o, b.order ≤ f.order) ∨ (t.region b.order base o).isSome := by
+    (∃ f ∈ t.freeBlocks base o, b.order ≤ f.order) ∨
+      ∃ r v, t.region b.order base o = some (r, v) ∧ r.offset ≤ b.offset := by
   have hpos := Nat.two_pow_pos b.order
   have hord : ∀ {base o : Nat}, base ≤ b.offset → b.offset + 2 ^ b.order ≤ base + 2 ^ o →
       b.order ≤ o := by
@@ -421,12 +436,19 @@ theorem available_found {m : Nat} {b : Block} (t : Tree) : ∀ {base o : Nat}, t
       unfold region
       rw [if_neg (by omega)]
       rcases aligned_in_half hd hb hlt with hh | hh
-      · rcases ihl hl hdl hb h1 hh (fun x hx => h3 x (Or.inl hx)) with ⟨f, hf, hk⟩ | hr
+      · rcases ihl hl hdl hb h1 hh (fun x hx => h3 x (Or.inl hx)) with
+          ⟨f, hf, hk⟩ | ⟨r, v, hr, hle⟩
         · exact Or.inl ⟨f, by simp [freeBlocks, hf], hk⟩
-        · right; simp [hr]
-      · rcases ihu hu hdu hb hh (by omega) (fun x hx => h3 x (Or.inr hx)) with ⟨f, hf, hk⟩ | hr
+        · exact Or.inr ⟨r, v, by simp [hr], hle⟩
+      · rcases ihu hu hdu hb hh (by omega) (fun x hx => h3 x (Or.inr hx)) with
+          ⟨f, hf, hk⟩ | ⟨r, v, hr, hle⟩
         · exact Or.inl ⟨f, by simp [freeBlocks, hf], hk⟩
-        · right; simp [hr]
+        · right
+          rcases hlow : l.region b.order base (o - 1) with _ | ⟨r', v'⟩
+          · exact ⟨r, v, by simp [hlow, hr], hle⟩
+          · have hw := (region_spec l hl hdl hlow).2.1
+            have := Nat.two_pow_pos r'.order
+            exact ⟨r', v', by simp [hlow], by unfold Within at hw; omega⟩
     · right
       have ho' : o = b.order := Nat.le_antisymm hge (hord h1 h2)
       have hnil : (node l u).liveBlocks base o = [] := by
@@ -441,7 +463,7 @@ theorem available_found {m : Nat} {b : Block} (t : Tree) : ∀ {base o : Nat}, t
         omega
       unfold region
       rw [if_pos ho', if_pos ((isFree_iff _ base o).mpr hnil)]
-      rfl
+      exact ⟨_, _, rfl, h1⟩
 
 /-! ## Merging a region step by step -/
 
