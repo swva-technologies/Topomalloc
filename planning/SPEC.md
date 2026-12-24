@@ -2870,7 +2870,7 @@ The fit is strong for five reasons:
 
 1. seLe4n is a Lean-first, capability-based microkernel with executable transitions and machine-checked invariants. TopoMalloc is likewise specified as a Lean-first allocator with explicit ownership, object-state, and release-to-backing invariants.
 2. seLe4n preserves the seL4-style model in which authority over memory is explicit. TopoMalloc's arena policy domains can be made capability-backed rather than implicitly global.
-3. seLe4n has service orchestration as a first-class extension. A TopoMalloc resource server can be represented as a service with explicit dependencies, lifecycle, health, and authority boundaries.
+3. seLe4n keeps policy out of the kernel: it has no kernel service registry (removed by the owner's decision of 2026-12-23), so a TopoMalloc resource server is an ordinary user-level component whose dependencies, lifecycle and authority are the capabilities it is given.
 4. seLe4n's active SMP work and per-core scheduler model align with TopoMalloc's per-CPU/per-core cache design, provided migration and preemption are explicitly modeled.
 5. Upstream seL4 user-level memory management already uses libraries such as allocman, VKA, and VSpace helpers. TopoMalloc can be specified as a more formally disciplined successor or complement for dynamic heap and backing-resource management.
 
@@ -3182,6 +3182,8 @@ Per-core cache invariants in seLe4n mode:
 * The proof model MUST include an abort/no-change case for restartable or preemption-sensitive fast paths.
 
 The implementation SHOULD prefer pinned-thread mode first because it is simpler to specify and test. Restartable-section mode can be added later if seLe4n exposes a suitable ABI.
+
+The Odo profile needs none of these contracts. Odo gives each slot pool one owner thread and serves requests from elsewhere as messages, so a pool takes no lock, atomic or restartable section (Odo decisions D9 and D18, `docs/planning/ODO_MEMORY_PLAN.md` in `swva-technologies/odo`). seLe4n therefore does not plan a restartable-section ABI; one would be added only for a consumer that measured a need for it.
 
 ## 36.11 Scheduling, budgets, and latency
 

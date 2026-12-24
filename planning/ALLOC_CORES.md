@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Proved allocator cores for Odo
 
-**Status (2026-12-24, v0.4.4):** specifications written and every statement below
+**Status (2026-12-24, v0.4.5):** specifications written and every statement below
 proved. No running core exists yet. This is the current direction of the
 repository; [`plans/`](plans/README.md) describes the Linux allocator, which is
 frozen and due to be retired in a separate pull request.
