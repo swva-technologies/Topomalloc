@@ -12,8 +12,7 @@
 # gateways), whereas github.com is reachable. We then symlink the *real* toolchain
 # binaries onto PATH, bypassing the elan shim entirely so `lake`/`lean` never try
 # to contact the release host. The version is pinned by `lean-toolchain` and
-# matches the version seLe4n uses so the bridge model co-develops without
-# toolchain skew (D2).
+# matches the version seLe4n and Odo use, so Odo can import both (D3).
 #
 # Idempotent: a fast-path check skips the download if the toolchain is present.
 # Usage: scripts/setup_lean.sh [--quiet]
@@ -40,7 +39,7 @@ TOOLCHAIN_DIR="${ELAN_HOME_DIR}/toolchains/${TOOLCHAIN_DIR_NAME}"
 ELAN_BIN_DIR="${ELAN_HOME_DIR}/bin"
 
 # Pinned SHA-256 of the Lean toolchain tarballs (update together with the version
-# in `lean-toolchain`). Values for v4.28.0 (must match seLe4n's pin, D2).
+# in `lean-toolchain`). Values for v4.28.0 (must match seLe4n's pin, D3).
 SHA_ZST_X86="ceb3a3f844f7aebf63245e2b51c28d5b0ed38942c19f93cf3febd520302160bd"
 SHA_ZST_ARM="c865801261c747d4f15d08beca9abc20aca907904abbb284de25a37f4b4558bc"
 

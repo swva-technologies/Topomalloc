@@ -41,8 +41,8 @@ def coversAllB : Bool := (List.range (smallMax / quantum)).all granuleOk
 Bool is *evaluated* by `lake exe check` (the products would strain in-kernel `decide`). -/
 def spacingOkB : Bool := spacingOk sizeClasses
 
-/-- The generated `maxAlign` equals the widest class alignment. The Rust runtime rejects an
-over-aligned request in O(1) when `align > MAX_ALIGN`; that is sound only if `maxAlign` is the
+/-- The generated `maxAlign` equals the widest class alignment. A runtime can reject an
+over-aligned request in O(1) when `align > maxAlign`; that is sound only if `maxAlign` is the
 true maximum, so the `lake exe check` gate re-derives it from the emitted rows (DD-1). -/
 def maxAlignOkB : Bool := maxAlign == maxAlignOf sizeClasses
 
@@ -54,8 +54,7 @@ def hugeThresholdOkB : Bool :=
 
 /-- Granule `g`'s lookup is *minimal*, not merely covering: the class before the chosen one is
 too small for the granule's smallest request `g*quantum + 1`, so no smaller class fits. With
-`coversAllB` (coverage) this pins the emitted lookup to the unique smallest-fitting class —
-the same property the Rust `lookup_matches_linear_scan` test checks, so both languages agree. -/
+`coversAllB` (coverage) this pins the emitted lookup to the unique smallest-fitting class. -/
 def granuleMinimalB (g : Nat) : Bool :=
   match sizeToClass[g]? with
   | none => false
@@ -80,9 +79,8 @@ def firstFitIdx (req : Nat) : Option Nat :=
 /-- **Model-vs-emitted lookup differential (DD-1).** For every granule the *emitted*
 `sizeToClass` entry equals the index the model independently computes from the class sizes
 (`firstFitIdx` of the granule's smallest request). This is a genuine cross-source check — the
-emitted table provably *is* the model's lookup, not merely "both came from one generator". On
-the Rust side `lookup_matches_generated_granule_map` ties `size_class` to the same emitted
-table, closing the Rust ↔ emitted ↔ model loop. Evaluated by `lake exe check`. -/
+emitted table provably *is* the model's lookup, not merely "both came from one generator".
+Evaluated by `lake exe check`. -/
 def lookupMatchesModelB : Bool :=
   (List.range (smallMax / quantum)).all (fun g =>
     sizeToClass[g]? == firstFitIdx (g * quantum + 1))
@@ -146,8 +144,7 @@ theorem granuleMinimalB_elim {g p : Nat} {prev : SizeClassRow} (ci : Nat)
 /-- **§9.5 lookup minimality**, lifted from the evaluated `minimalLookupB` gate: the class the
 emitted lookup selects for `req` has no smaller class that also fits — its immediate
 predecessor is strictly below `req`. With `size_class_table_covers_all_small_requests`
-(coverage) this pins the lookup to the unique smallest fitting class, matching the Rust
-`lookup_matches_linear_scan` test. -/
+(coverage) this pins the lookup to the unique smallest fitting class. -/
 theorem size_class_lookup_minimal (hmin : minimalLookupB = true)
     (req : Nat) (h1 : 1 ≤ req) (h2 : req ≤ smallMax)
     {ci p : Nat} {prev : SizeClassRow}

@@ -29,7 +29,7 @@ pub struct Golden {
     pub small_max: u32,
     /// First request size (in bytes) served by the hugepage/region backend
     /// rather than the small slab or medium extent path (§9.2, §A.1, §18.5). A
-    /// platform/D4 parameter equal to the hugepage size by default (Appendix C).
+    /// build parameter equal to the hugepage size by default (Appendix C).
     pub huge_threshold: u32,
     pub classes: Vec<ClassRow>,
 }

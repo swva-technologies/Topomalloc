@@ -2,8 +2,8 @@
 //! `cargo xtask` — the single build/codegen/CI driver (D3, W0-4).
 //!
 //! CI and developers run identical commands through here, so "build" never
-//! means "Rust only": Lean (`lake`), the codegen pipeline, and cross builds are
-//! all orchestrated from one place. The crate is intentionally dependency-free
+//! means "Rust only": Lean (`lake`) and the codegen pipeline are both
+//! orchestrated from one place. The crate is intentionally dependency-free
 //! so it builds from a bare toolchain before anything else is fetched.
 //!
 //! Lean is treated as *best-effort locally*: if `lake` is not on PATH the Lean
@@ -35,17 +35,15 @@ fn main() -> ExitCode {
 
     let outcome = match cmd {
         "setup" => commands::setup(&root, rest),
-        "build" => commands::build(&root, rest),
+        "build" => commands::build(&root),
         "gen" => commands::gen(&root, rest),
-        "test" => commands::test(&root, rest),
+        "test" => commands::test(&root),
         "fmt" => commands::fmt(&root, rest),
-        "lint" => commands::lint(&root, rest),
-        "lean" => commands::lean(&root, rest),
-        "bench" => commands::bench(&root, rest),
-        "abi-test" => commands::abi_test(&root),
+        "lint" => commands::lint(&root),
+        "lean" => commands::lean(&root),
         "doc" => commands::doc(&root),
         "deny" => commands::deny(&root),
-        "ci" => commands::ci(&root, rest),
+        "ci" => commands::ci(&root),
         "-h" | "--help" | "help" => {
             print_help();
             Outcome::Ok
@@ -69,24 +67,15 @@ fn print_help() {
 cargo xtask <command> — TopoMalloc build/CI driver (W0-4)
 
 COMMANDS
-  setup [--verify]            install/verify pinned Rust + Lean + cross targets (idempotent)
-  build [--target T] [--profile debug|performance]
-                              build all crates (+ Lean via lake, if present)
-  gen   [--check]             run the size-class generator; --check fails on drift (G-table)
-  test  [--kind unit|prop|diff|fuzz]
-                              run the test suites (all kinds if omitted)
-  fmt   [--check]             rustfmt (--check reproduces the CI gate)
-  lint                        clippy -D warnings + SPDX + Lean style + license boundary + markdownlint + shellcheck + deny
-  lean  [--check]             build the Lean package and run `lake exe check`
-  bench                       run criterion benches (non-gating)
-  abi-test                    compile + link + run the C ABI harness (§34.1)
-  doc                         build docs with -D warnings (broken-link check)
-  deny                        cargo-deny: licenses + advisories + bans
-  ci                          the exact sequence CI runs, end to end
-
-EXAMPLES
-  cargo xtask ci
-  cargo xtask build --target aarch64-unknown-linux-gnu --profile performance
-  cargo xtask gen --check"
+  setup [--verify]   install/verify the pinned Lean toolchain (idempotent)
+  build              build the Rust tools (+ Lean via lake, if present)
+  gen   [--check]    run the size-class generator; --check fails on drift (G-table)
+  test               run the Rust tests
+  fmt   [--check]    rustfmt (--check reproduces the CI gate)
+  lint               clippy -D warnings + SPDX + Lean style + markdownlint + shellcheck + deny
+  lean               build the Lean package, run `lake exe check` and the AllocCore audit
+  doc                build docs with -D warnings (broken-link check)
+  deny               cargo-deny: licenses + advisories + bans
+  ci                 the exact sequence CI runs, end to end"
     );
 }

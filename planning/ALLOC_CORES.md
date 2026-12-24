@@ -1,10 +1,9 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Proved allocator cores for Odo
 
-**Status (2026-12-24, v0.4.5):** specifications written and every statement below
-proved. No running core exists yet. This is the current direction of the
-repository; [`plans/`](plans/README.md) describes the Linux allocator, which is
-frozen and due to be retired in a separate pull request.
+**Status (2026-12-24, v0.5.0):** specifications written and every statement below
+proved. No running core exists yet. The Linux allocator that this repository used
+to hold was retired in 0.5.0 (decision D9).
 
 ## Purpose
 
@@ -26,8 +25,8 @@ capabilities and every seLe4n system call. Nothing here depends on seLe4n.
 - **The running code is the proved code.** Each core is written in Lean as a
   specification, a core and a refinement proof, then compiled to C and linked
   into Rust. There is no separate Rust version with a Lean model beside it.
-- **Own Lake library.** `AllocCore` imports `Init` and `Std` only, so the RSEQ
-  axioms of the `TopoMalloc` model are not reachable from it. License MIT.
+- **Own Lake library.** `AllocCore` imports `Init` and `Std` only, never seLe4n and
+  never the `TopoMalloc` size-class library. License MIT.
 - **Axioms:** `propext`, `Classical.choice`, `Quot.sound`. No `sorry`, `axiom` or
   `native_decide`.
 - **Lean 4.28.0**, the version Odo and seLe4n use. Odo's final plan has one
@@ -42,11 +41,8 @@ capabilities and every seLe4n system call. Nothing here depends on seLe4n.
   exact 8-byte steps. Lean's runtime rounds a small object to 8 bytes and clears
   only its last word, so a class any larger would expose unset bytes to code that
   compares whole objects. The 72-class table is coarser than that.
-- **Freeze.** No new work on NUMA routing, Linux RSEQ, fork handling, transparent
-  hugepages, placement learning, or the seLe4n backend and resource server.
-- **The Linux allocator is retired** (maintainer, 2026-12-24). Its removal is a separate
-  pull request. The last version is tagged first, and the size-class generator
-  and its proofs stay.
+- **The Linux allocator is retired** (maintainer, 2026-12-24). Commit `bd318a8` is the
+  last with its code. The size-class generator and its proofs stay.
 
 ## Where things are
 
@@ -142,7 +138,7 @@ they hold, which the brief did not spell out.
 
 | # | Work | Waits for | Odo's row |
 |---|------|-----------|-----------|
-| 1 | Specifications and theorem statements | done, in review | Y1, Lake part |
+| 1 | Specifications and theorem statements | done | Y1, Lake part |
 | 2 | Pool: core, refinement, Rust face, tests, allocation gate | Odo's VM2.8 | Y1 crates, Y2 |
 | 3 | Block tree: the same | 2 | Y3 |
 | 4 | Region heap: the same | 2 and 3 | Y4 |

@@ -1,18 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 #
-# SessionStart hook (W0-9): make a Claude-on-web / CI-agent session build-ready
-# with no manual steps. It ensures the pinned Rust toolchain, components, and
-# cross targets are present (via `cargo xtask setup`, the same entry point devs
-# use) and prints a one-line readiness summary. Fast, idempotent, non-interactive.
-#
-# `cargo xtask setup` also provisions the pinned Lean toolchain via
-# `scripts/setup_lean.sh` (best-effort, non-fatal): it downloads from the
-# reachable GitHub releases — not elan's release host — self-installs `zstd` if
-# missing, and puts `lake`/`lean` on PATH (persisting via $CLAUDE_ENV_FILE /
-# $GITHUB_PATH) so the formal-model gates run in-session. If Lean cannot be
-# provisioned (no network/privileges), `xtask` skips the Lean steps cleanly and
-# the session can still run the rest of `cargo xtask ci`.
+# SessionStart hook: make a Claude-on-web session build-ready. `cargo xtask setup`
+# installs the pinned Lean toolchain (scripts/setup_lean.sh); cargo itself installs
+# the pinned Rust toolchain on first use. If Lean cannot be installed, `xtask` skips
+# the Lean steps and the rest still runs.
 set -uo pipefail
 
 # Only provision in the remote (web / CI-agent) environment; a local checkout
@@ -24,8 +16,6 @@ fi
 cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
 
 if command -v cargo >/dev/null 2>&1; then
-  # `rust-toolchain.toml` pins the exact toolchain (auto-installed on first use);
-  # `xtask setup` adds the x86-64 + AArch64 targets and rustfmt/clippy.
   cargo run -q -p xtask -- setup \
     || echo "topomalloc: 'xtask setup' reported issues; continuing (CI re-provisions)."
 else

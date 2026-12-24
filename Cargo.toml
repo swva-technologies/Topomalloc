@@ -1,152 +1,14 @@
 # SPDX-License-Identifier: MIT
 #
-# TopoMalloc Cargo workspace (W0-4, D3). `cargo xtask` is the single entry
-# point driving Rust, Lean (`lake`), codegen, and cross builds so contributors
-# and CI run identical commands.
-#
-# Licensing (D5, W0-12): the workspace default is MIT. The seLe4n integration
-# crates (`topo-backend-sele4n`) are GPL-3.0-or-later because they link the
-# GPLv3 seLe4n ABI. They are never linked by the default MIT artifact; see
-# NOTICE and docs/DECISIONS.md.
+# Cargo workspace for the repository's own tools. `cargo xtask` is the single
+# entry point driving Rust, Lean (`lake`) and codegen, so contributors and CI run
+# identical commands. The proved cores' Rust faces join it with the cores.
 [workspace]
 resolver = "2"
-members = [
-    "crates/topo-core",
-    "crates/topo-abi",
-    "crates/topo-backend-posix",
-    "crates/topo-backend-sele4n",
-    "crates/topo-arch",
-    "crates/topo-stats",
-    "crates/topo-control",
-    "crates/topo-test-support",
-    "tools/size-class-gen",
-    "tools/trace-replay",
-    "tests",
-    "xtask",
-]
-# `fuzz/` is intentionally excluded: cargo-fuzz requires a nightly toolchain and
-# its own workspace (W0-7). It is built on demand by `xtask test --kind fuzz`.
-# `vendor/sele4n` is the pinned, GPL-3.0-or-later seLe4n ABI mirror (D8): its own
-# workspace, so its upstream `*.workspace` inheritance resolves there (not against
-# this MIT root). It is linked only by `topo-backend-sele4n --features real-abi`.
-exclude = ["fuzz", "vendor/sele4n"]
+members = ["tools/size-class-gen", "xtask"]
 
 [workspace.package]
-# 0.1.1: W9 (plan 06) adds the arena lifecycle/authority/handle/configure
-# surface. 0.1.3: W11 (plan 04) adds the hugepage-aware backend (filler / huge
-# cache / region cache + §19.7 coverage stats). 0.1.8: W13 (plan 04) hardens the
-# §15.4 cross-domain rebalancer to move only a donor's *surplus* (never stranding
-# it) + `NodePressure::unmet_need`/`movable_surplus` accessors. 0.1.9: W13 live
-# integration — the `NodeRouter` (per-node hugepage backends + best-effort `mbind`)
-# makes placement/rebalancing affect real allocations, wired into the
-# `hugepage-optimized` ABI. 0.1.10: W13 audit — read the arena NUMA policy lock-free
-# on the alloc path (an `AtomicU64`, like `hook_slot`), don't count a NO_HUGEPAGE
-# decline as rebalancer demand, and make the built distance diagonal local for every
-# slot. 0.1.11: make `HugePageBackend::owns_addr` overflow-free. 0.1.12: W13 optimal
-# completion — genuine first-touch (an unbound default backend for OsDefault), real
-# `sched_getcpu` `Local`, nearest-node spillover, W12 `release_idle`, and the
-# host-driven `topomalloc_numa_*` C control surface; removed the now-dead filler NUMA
-# score term. 0.1.13: W13 audit — `TopologyBuilder::build` now densely renumbers the
-# LLC-domain ids too (not just NUMA nodes), so the documented no-phantom-domain invariant
-# holds for *any* builder caller (not only the sysfs reader) and `llc_count()`/stats stay
-# exact on a sparsely-numbered LLC space; dropped the now-dead `max_node`/`max_llc` builder
-# fields. 0.1.17: W15-3b (plan 06) completes in-place realloc **shrink** — a
-# medium/large shrink across a page boundary now splits off and returns the tail
-# pages to the backend (§25.3), via `ExtentManager::split_tail` +
-# `LargeAllocator::shrink` + `LargeDescriptor::shrink_usable`, with exact
-# `live_bytes`/arena-quota accounting and the in-place semantics still best-effort
-# (cache-served / exhausted-split keep the allocation whole). 0.1.18: formal-obligation
-# review (the W15-3b lesson) — pin every "policy, no Lean obligation" claim with a cited
-# artifact: the `realloc_shrink_inplace_tail_tiles_disjointly` theorem (W15-3b), the
-# `placement_never_breaks_the_allocation_contract` fixed wall (W13), and the
-# `controller_driven_release_preserves_live_objects` end-to-end test (W12); plus a new
-# `cargo xtask lint` gate (`obligation citations (V-004)`) that fails a bare claim. 0.1.19:
-# W15 optimal completion (all units, no deferrals) — extent-merge in-place *grow*
-# (`grow_in_place`/`absorb_next_in`, pinned by `realloc_grow_inplace_absorbs_disjointly`);
-# `xallocx` in-place resize (`resize_in_place`); calloc `memset` elision over freshly-
-# OS-zeroed extents (`committed_memory_is_zeroed`); cache-served hugepage tail-trim
-# (`HugePageFiller::trim` via `RegionCacheHook::try_trim`); aligned size classes (the
-# generated table records each class's natural alignment ⇒ MAX_ALIGN = page size, no Lean
-# proof change); and `valloc`/`pvalloc`. 0.1.20: W16 (plan 05) — concurrency / memory
-# ordering / fork / signal / TLS: the ranked lock hierarchy + debug lock-order checker
-# (`lock::RankedLock<RANK>`/`LockRank`, every `topo-core` lock routed through it; the
-# G-conc runtime checker + an `xtask lint` static gate); the single-word CAS fork-quiesce
-# gate (`fork::{operation_guard,prefork,postfork_parent,postfork_child}`, loom-verified)
-# with `pthread_atfork` wiring; the §35.4 init phases (`init::{InitPhase,PhaseTracker}`),
-# a general re-entrancy guard, and the lock-free crash summary (`init::CrashSummary` + C
-# `topomalloc_crash_summary`, §28.4); plus the fork-in-multithread and TLS-via-dlopen
-# tests. Concurrency/operational, no Lean obligation. 0.1.21: W16 optimal-completion
-# pass — the fork gate is now **per-CPU sharded** (per-shard fork bits ⇒ a single
-# `fetch_add`, no Dekker hazard, no `membarrier`, loom-verified by `multishard_…`),
-# quiesces background maintenance through the same drain, and is benchmarked
-# (`benches/fork_gate.rs`); the lock-order checker + S-007/hook re-entrancy guards run in
-# the real artifact (`topo-abi`/`topo-tests` enable `topo-core/std`, `no_std` kernel build
-# unaffected); the extent-hook path declines a re-entrant hook (no deadlock); the §35.4
-# phases advance through each boundary and gate maintenance; new `xtask lint` gates
-# (`atomics ordering` for off-map `SeqCst`, plus `Mutex`/`RwLock` in the lock gate); TLS
-# non-re-entrancy is depth-proven; `owns`/`recognizes` un-gated (lock-free); crash summary
-# gains `in_flight_ops`. 0.1.22: W16 deep-audit pass — the fork gate is now genuinely
-# **re-entrancy-aware** (a nested entry nests on a per-thread depth instead of parking on the
-# fork bit, closing a latent drain deadlock), the `topomalloc_numa_*` control surface is
-# fork-gated (it takes backend locks), and the hook re-entrancy fail-safe now declines
-# `free`/`realloc`/in-place-resize too (not just `malloc`); regression tests pin each. 0.1.23: W17
-# deep-audit pass — exact medium/large internal fragmentation (§31.5) now refreshes the recorded
-# request on every in-place resize, including a *same-page-count* shrink/grow that moves no backing
-# (`apply_inplace_large_resize`), so the "exact" figure never reads a stale request; a regression
-# test (`exact_fragmentation_tracks_a_same_page_request_change`) pins it, and the peak-gauge
-# charge-point comment is corrected to a sound bound. Six PR #21 review fixes followed (each
-# regression-tested): a declined in-place grow no longer clamps the still-live object's request
-# (preserving its exact waste); a successful in-place grow now bumps the §31.3 peak high-water (so
-# it is not forgotten after free); `RESET_PEAKS` no longer fires on a JSON length-query sizing call
-# nor for a redacted/low observer (a cross-domain write); the *sampled* fragmentation estimate
-# excludes medium/large (counted exactly elsewhere — no double-count); and `CONSISTENT_SNAPSHOT`
-# compares the whole `AllocatorStats` for stability, not just the cumulative totals. In a 0.x
-# series new backwards-compatible functionality is a patch bump (the 0.x minor is the breaking
-# axis), keeping `^0.2.0` inter-crate reqs satisfied. 0.1.24: W18 (plan 08) — security &
-# hardening: the `crate::harden` module + granular profile-composed features (`junk-fill`,
-# `quarantine`, `guard-pages`, `secure-scrub`). Junk filling (fill-on-alloc/free +
-# verify-on-reuse, §29.6); the delayed-reuse quarantine (§29.4, accounted as `quarantine.bytes`,
-# policy knobs + drain + the `topomalloc_quarantine_*` control surface); sampled guarded
-# allocations with a real `mprotect` guard-page trap (§29.5, the new `TopoBackingProvider::protect`
-# seam + `LargeAllocator::allocate_guarded` + `GuardSampler`); and scrub-before-downgrade
-# (§36.12, a lock-free per-arena `label` + the engine scrubs a non-PUBLIC arena's backing before
-# recycle, runtime image of the Lean `scrub_before_downgrade` theorem). Performance pays nothing
-# (every protection's field/entry point is `#[cfg]`-gated to a no-op). Mechanisms/policy, not new
-# §33.4 transitions; pinned by fixed-wall tests incl. a POSIX guard-page SIGSEGV death test, a
-# large use-after-free SIGABRT death test (verify-on-reuse over a per-extent canary provenance),
-# and a POSIX/Sim scrub-before-downgrade co-equality test (G-sim). 0.1.25 — W18 optimal-completion:
-# large verify-on-reuse, randomized/tight guards, quarantine invariant-checker + fuzz + convergence.
-# 0.1.26 — W19 debug/sanitization: Appendix-B checkers as runtime code (crate::debug, B.1–B.5),
-# ASan/MSan integration + RSEQ-asm self-disable under sanitizers, deterministic test mode.
-# 0.1.27 — W19 optimal-completion: per-transition B.3 debug_asserts, on-demand check_now
-# (topomalloc_debug_*), negative tests per checker, B.5 hook-install + per-CPU/thread
-# distinctness, asm-disable regression test, ASan over the C ABI, a B.2 cache fuzz target.
-# 0.1.28 — W19 audit pass: the B.3 span checker also verifies objects fit the span's
-# *actual* page extent (base + page_count × PAGE_SIZE, checked) — not only the table's
-# slab_pages — caught by two negative tests (count-over-geometry + one-page overflow); the
-# B.2 per-CPU distinctness scan bounds its loop by hard_capacity so a corrupted len can
-# never read past the buffer; and the W19-2 sanitizer asm-disable moved into imp_linux as a
-# runtime cfg! guard (the mode-detection stays referenced — no dead-code warnings under the
-# sanitizer cfg, identical disable behavior).
-# 0.1.29 — W19 gap-closure pass (five gaps against §30.2/§30.4): (1) the §30.2 "pagemap
-# agrees with spans" B.1 check — PageMap::check_invariants walks the radix and verifies
-# every owned page names a descriptor whose range covers it, wired into the engine oracle
-# + crate::debug, with +/− tests; (2) the §30.2 "redzones intact" sweep —
-# SpanGuard/CentralCache::verify_free_patterns verify every central-free object reads as
-# FREE_PATTERN under junk-fill, in the engine oracle; (3) a deterministic self-consistency
-# replay test (same-seed byte-identical trace, different-seed differs) closing the W19-3
-# acceptance; (4) LeakSanitizer on the real-allocator C-ABI pass + xtask/lsan-suppressions.txt;
-# (5) a debug-checks pass over the integration suite (topo-tests debug-checks feature) so the
-# engine sweeps run in CI over real sequences. Patch bump (0.x: new back-compat work).
-# 0.3.0: full-tree audit pass. A **minor** bump, not the default patch: the 0.x minor is
-# the breaking axis and this removes public items (`overflow::{is_aligned, hugepage_round}`,
-# `sampling::refresh_bloom`, `HugePageFiller::{bin_len, first_in_bin}`,
-# `ReleaseController::set_config`, `CacheBudget::set_global_budget`,
-# `AllocationSiteProfile::size_distribution`, `Allocator::span_committed_bytes`,
-# `Allocator::large_backing` — all with zero call sites), adds the `ArenaError::HasLiveChildren`
-# variant, and changes `topo_stats::redact_summary`'s signature (its `all_visible` flag was a
-# covert channel). See the "Full-tree audit pass" section of CLAUDE.md for the defects fixed.
-version = "0.4.5"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.94"
 repository = "https://github.com/hatter6822/topomalloc"
@@ -160,10 +22,6 @@ unsafe_op_in_unsafe_fn = "warn"
 missing_docs = "warn"
 unreachable_pub = "warn"
 rust_2021_compatibility = "warn"
-# `--cfg loom` is a recognized, opt-in configuration for the `loom` model-check
-# tests (run only under `RUSTFLAGS="--cfg loom"`); declare it so the default build's
-# `unexpected_cfgs` lint does not flag the `#![cfg(loom)]`-gated test files.
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
 
 [workspace.lints.clippy]
 # Correctness-leaning groups; policy/heavy groups stay opt-in per crate.
@@ -171,14 +29,3 @@ all = { level = "warn", priority = -1 }
 undocumented_unsafe_blocks = "warn"
 ptr_as_ptr = "warn"
 checked_conversions = "warn"
-
-[profile.release]
-# Performance profile is the optimized build; debug assertions are gated by
-# feature, not by profile (principle 8: profiles are features, not forks).
-opt-level = 3
-lto = "thin"
-codegen-units = 1
-
-[profile.bench]
-opt-level = 3
-lto = "thin"

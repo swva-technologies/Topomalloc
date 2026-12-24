@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: MIT
 #
-# TopoMalloc CI (W0-5). Guiding rule: every job calls `cargo xtask` verbatim —
-# no build logic lives only in this YAML, so `cargo xtask ci` reproduces CI
-# locally. The job graph mirrors the plan (W0-5a..f) and is additive per
-# milestone. Configure these as required status checks on the protected branch
-# so a red job blocks merge.
+# Every job calls `cargo xtask` verbatim, so `cargo xtask ci` reproduces CI
+# locally. Configure these as required status checks on the protected branch so a
+# red job blocks merge.
 name: CI
 
 on:
@@ -25,8 +23,7 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
-  # G-build (static half): rustfmt + clippy -D warnings + SPDX + Lean style +
-  # license boundary + markdownlint + shellcheck + cargo-deny (all via xtask).
+  # rustfmt, clippy, SPDX, Lean style, markdownlint, shellcheck, cargo-deny.
   lint:
     name: lint
     runs-on: ubuntu-latest
@@ -44,7 +41,7 @@ jobs:
       - run: cargo xtask fmt --check
       - run: cargo xtask lint
 
-  # G-table: the generated tables match the golden (single source of truth, DD-1).
+  # The generated table matches the golden (single source of truth, DD-1).
   gen-golden-diff:
     name: gen-golden-diff
     runs-on: ubuntu-latest
@@ -55,194 +52,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo xtask gen --check
 
-  # G-build: {x86-64, aarch64} x {debug, performance}. AArch64 is co-primary,
-  # cross-linked here and run under QEMU in the `test` job (DD-2).
-  build:
-    name: build (${{ matrix.target }}, ${{ matrix.profile }})
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu]
-        profile: [debug, performance]
-    steps:
-      - uses: actions/checkout@v5
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}-${{ matrix.profile }}
-      - name: Install AArch64 cross toolchain (linker + dev libc)
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
-      - name: Build (retry once on AArch64 infra flake, DD-2)
-        run: |
-          attempt() { cargo xtask build --target ${{ matrix.target }} --profile ${{ matrix.profile }}; }
-          if [ "${{ matrix.target }}" = "aarch64-unknown-linux-gnu" ]; then
-            attempt || { echo "::warning::AArch64 build flaked; retrying once (DD-2)"; attempt; }
-          else
-            attempt
-          fi
-      # Guard the Darwin (Apple) `madvise` cfg branch (`MADV_FREE_REUSABLE`, §20.4):
-      # metadata-only cross-`cargo check` so it cannot bit-rot. Once per workflow.
-      - name: Check Darwin (Apple madvise cfg branch)
-        if: matrix.target == 'x86_64-unknown-linux-gnu' && matrix.profile == 'debug'
-        run: rustup target add x86_64-apple-darwin && cargo check -p topo-backend-posix --target x86_64-apple-darwin
-
-  # G-core: tests on both arches; AArch64 runs under qemu-user (the asm/RSEQ
-  # battery lands here from plan 05). The host run also exercises the seLe4n
-  # simulator vertical slice (G-sim).
   test:
-    name: test (${{ matrix.target }})
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu]
-    steps:
-      - uses: actions/checkout@v5
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: test-${{ matrix.target }}
-      - name: Install AArch64 runtime (cross linker + dev libc + qemu-user)
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
-      # The AArch64 suite runs under qemu-user, which `xtask test --target` forces
-      # single-threaded to dodge a qemu 8.2.x /proc/self/maps thread-safety crash
-      # (fixed upstream in qemu >= 9.0.4, commit bbd5630a75e7; see xtask `test`).
-      # The retry stays as a secondary net for genuine infra flakes (DD-2).
-      - name: Test (AArch64 under qemu-user; retry once on infra flake, DD-2)
-        run: |
-          if [ "${{ matrix.target }}" = "x86_64-unknown-linux-gnu" ]; then
-            cargo xtask test   # host: includes the G-sim vertical slice
-          else
-            attempt() { cargo xtask test --target ${{ matrix.target }}; }
-            attempt || { echo "::warning::AArch64 test flaked; retrying once (DD-2)"; attempt; }
-          fi
-
-  # G-fast (AArch64 real RSEQ): qemu-user does NOT emulate rseq, so the `test`
-  # job above only exercises the AArch64 *fallback* + the asm logic (explicit
-  # area). A native arm64 runner has a real ARM kernel, so glibc registers rseq
-  # and the AArch64 sequences run with real preemption/migration — the only place
-  # the W7-3c restart property is truly validated (DD-2: "QEMU where needed", the
-  # rest on real hardware). Requires GitHub's arm64 runners (free for public
-  # repos; billed for private — drop this job if undesired).
-  test-arm64-native:
-    name: test (aarch64 native, real RSEQ)
-    runs-on: ubuntu-24.04-arm
-    # The repo's .cargo/config.toml sets a `qemu-aarch64` runner for the
-    # aarch64 target (for x86->arm64 cross runs). On a NATIVE arm64 host that
-    # target *is* the host, so cargo would route `run`/`test` through qemu
-    # (which isn't installed, and would defeat the purpose — qemu-user doesn't
-    # emulate rseq). Override the runner with an `env` passthrough so the native
-    # binaries execute directly; scoped to this job only.
-    env:
-      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: env
-    steps:
-      - uses: actions/checkout@v5
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: arm64-native
-      # Native build/run on aarch64: rseq is active, so the restartable sequences
-      # and the forced-migration equivalence exercise the real kernel mechanism.
-      - run: cargo xtask test --kind rseq
-      - run: cargo test -p topo-core --test rseq_equivalence --test pinned_core
-
-  # G-conc (TSan): the W6/W7 concurrency tests run under ThreadSanitizer (DoD
-  # addendum). Nightly is opt-in for the allocator (like cargo-fuzz); this job
-  # installs it just for `-Zsanitizer=thread` + `-Zbuild-std`. The RSEQ assembly
-  # interior is a TSan blind spot (covered by the forced-migration conservation
-  # tests); TSan validates the locked path, the atomics, and the W7-4 lock/fence
-  # coordination.
-  tsan:
-    name: tsan (concurrency)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      - name: Install nightly + rust-src (for the sanitizer)
-        run: rustup toolchain install nightly --profile minimal --component rust-src
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: tsan
-      - run: cargo xtask test --kind tsan
-
-  # G-conc (loom): the fork-quiesce gate's `loom` models are cited throughout `fork.rs`
-  # and CLAUDE.md as the proof that no operation is admitted across a `fork()` — but no
-  # job ran them, so the citation rested on a gate a contributor had to remember to
-  # invoke by hand. They are exhaustive over the interleavings and take seconds. Kept a
-  # separate job rather than folded into `xtask ci` because `--cfg loom` changes
-  # RUSTFLAGS, which would force the whole workspace to rebuild twice in the main sweep.
-  loom:
-    name: loom (fork gate + protocols)
+    name: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - name: Install pinned Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-        with:
-          key: loom
-      - run: cargo xtask test --kind loom
-
-  # G-hard (ASan + LSan): AddressSanitizer over the topo-core library catches
-  # spatial / temporal memory errors in the crate's intricate `unsafe` metadata/
-  # descriptor/bitmap code, default + hardened (W19-2, §30.3). The RSEQ asm disables
-  # itself under the sanitizer (build.rs -> topo_sanitize_no_asm), so there are no
-  # asm false positives. LeakSanitizer runs on the real-allocator C ABI pass
-  # (detect_leaks=1, mmap-backed metadata untracked + harness frees everything, so a
-  # genuine leak fails CI; lsan-suppressions.txt covers by-design monotonic
-  # metadata); the lib passes keep detect_leaks=0 (they Box::leak metadata arenas by
-  # design). Nightly, opt-in like TSan.
-  asan:
-    name: asan (memory safety)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      - name: Install nightly + rust-src (for the sanitizer)
-        run: rustup toolchain install nightly --profile minimal --component rust-src
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: asan
-      - run: cargo xtask test --kind asan
-
-  # G-hard (MSan): MemorySanitizer over the topo-core library catches reads of
-  # uninitialized memory — the strictest sanitizer. Scoped to the no_std-capable
-  # core (its hot paths take no libc calls, so an uninstrumented libc cannot
-  # false-positive); the POSIX/ABI crates are excluded by design (§30.3 "where
-  # practical"). The RSEQ asm disables itself under MSan as under ASan. Nightly.
-  msan:
-    name: msan (uninitialized reads)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      - name: Install nightly + rust-src (for the sanitizer)
-        run: rustup toolchain install nightly --profile minimal --component rust-src
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: msan
-      - run: cargo xtask test --kind msan
-
-  # ABI compatibility (§34.1): compile + link + run the C harness against the
-  # generated header and the staticlib.
-  abi-test:
-    name: abi-test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo xtask abi-test
+      - run: cargo xtask test
 
   # rustdoc with -D warnings (broken intra-doc links fail the build).
   doc:
@@ -255,9 +73,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo xtask doc
 
-  # G-build -> G-model: the Lean model builds and `lake exe check` passes. Lean
-  # is installed via the repo's direct-download script (robust behind egress
-  # gateways; the same script `xtask setup` uses).
+  # The Lean package builds, `lake exe check` passes and the proved cores pass
+  # their audit. Lean is installed by the same script `xtask setup` uses.
   lean:
     name: lean
     runs-on: ubuntu-latest
@@ -283,16 +100,3 @@ jobs:
           path: .lake
           key: lake-${{ hashFiles('lean-toolchain', 'lakefile.toml', 'lean/**/*.lean') }}
       - run: cargo xtask lean
-
-  # Non-gating until plan 10: the mdbook site builds.
-  docs:
-    name: docs (non-gating)
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v5
-      - name: Install mdbook
-        uses: taiki-e/install-action@v2
-        with:
-          tool: mdbook
-      - run: mdbook build docs

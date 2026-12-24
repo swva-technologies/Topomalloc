@@ -1,17 +1,10 @@
 <!-- SPDX-License-Identifier: MIT -->
-# `docs/` — policies, decisions, ABI, and mdBook sources
-
-This directory contains contributor- and operator-facing documentation that must
-stay aligned with the code. Long-form roadmap material lives in
-[`../planning/`](../planning/); generated API surfaces live in [`../include/`](../include/).
+# `docs/` — conventions and decisions
 
 | Document | Purpose |
 |----------|---------|
-| `ABI.md` | SemVer, C ABI policy, exported symbols, additive stats JSON, and version wiring. |
-| `CONVENTIONS.md` | Coding standards, generated-file rules, assertion/profile policy, error taxonomy, and `unsafe` discipline. |
-| `DECISIONS.md` | Ratified architecture decisions and audit records. Keep it factual; avoid using it as a progress log. |
-| `src/` + `book.toml` | mdBook source for the operator/contributor guide. Build with `mdbook build docs`. |
+| `CONVENTIONS.md` | Proof, Rust and generated-file rules. |
+| `DECISIONS.md` | Decisions in force, with their reasons. Not a progress log. |
+| `dev_history/` | Records of retired work. |
 
-When changing allocator behavior, update the narrowest relevant document first:
-ABI changes go in `ABI.md`, engineering rules in `CONVENTIONS.md`, durable design
-rationale in `DECISIONS.md`, and user-facing orientation in the mdBook/README.
+Design documents are in [`../planning/`](../planning/).
