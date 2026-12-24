@@ -5,10 +5,10 @@
 # identical commands. `crates/` holds the Rust faces of the proved cores.
 [workspace]
 resolver = "2"
-members = ["crates/cada-pool", "crates/cada-tree", "crates/cada-image", "tools/size-class-gen", "xtask"]
+members = ["crates/cada-pool", "crates/cada-tree", "crates/cada-heap", "crates/cada-image", "tools/size-class-gen", "xtask"]
 
 [workspace.package]
-version = "0.6.2"
+version = "0.6.3"
 edition = "2021"
 rust-version = "1.94"
 repository = "https://github.com/swva-technologies/cada"

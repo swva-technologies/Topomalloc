@@ -386,4 +386,51 @@ example {size : Nat} {span : Span} (hpos : 0 < size) (hmax : size ≤ 4096)
 
 end Heap
 
+/-! ### The region heap that runs
+
+A `Core.Heap.Heap` is the caller's memory with a proof that it holds a heap. `Stands`
+relates it to a state of the specification. It is a relation because the words do not
+record the order of the slabs, on which no answer depends. -/
+
+section HeapCore
+open Cada.Core.Heap
+
+variable {h : Core.Heap.Heap} {s : Heap.State}
+
+-- A state that a heap stands for keeps the specification's invariant.
+example (hs : h.Stands s) : s.Invariant := hs.1.inv
+
+-- Starting, on a block tree just started with the classes written behind it, starts
+-- what the specification does or says why not: a configuration that is not valid or is
+-- over the core's limits, too little memory, or budgets that do not fit.
+example (ao len : UInt64) (s : Fresh len) :
+    let cfg := configIn ao len s
+    let m := start ao len s
+    (m.read 0 = 0 ∧ ∃ h : Core.Heap.Heap, h.tree.mem = m ∧
+      ∃ st, Heap.start cfg = .ok st ∧ h.Stands st) ∨
+    (m.read 0 = 1 ∧ ¬ (cfg.Valid ∧ 9 ≤ cfg.region.minOrder ∧ cfg.alignOrder ≤ 63)) ∨
+    (m.read 0 = 6 ∧ len.toNat < wordsOf s) ∨
+    (m.read 0 = 7 ∧ Heap.start cfg = .error .budgetsDoNotFit) := start_eq ao len s
+
+-- Each compiled call takes a heap that stands for a state to one that stands for the
+-- state after the specification's step, and answers what it answers, on every argument.
+example (hs : h.Stands s) (size align : UInt64) :
+    let x := Heap.exec s (.alloc size.toNat align.toNat)
+    (alloc h size align).Stands x.1 ∧ allocReply (alloc h size align).tree.mem = x.2 :=
+  alloc_eq hs size align
+example (hs : h.Stands s) (off : UInt64) :
+    let x := Heap.exec s (.free off.toNat)
+    (free h off).Stands x.1 ∧ freeReply (free h off).tree.mem = x.2 := free_eq hs off
+example (hs : h.Stands s) (off : UInt64) :
+    let x := Heap.exec s (.usableSize off.toNat)
+    (usableSize h off).Stands x.1 ∧ sizeReply (usableSize h off).tree.mem = x.2 :=
+  usableSize_eq hs off
+
+-- So does any sequence of calls.
+example (hs : h.Stands s) (cs : List Call) :
+    (cs.foldl Call.run h).Stands
+      (cs.foldl (fun s c => (Heap.exec s c.request).1) s) := run_eq hs cs
+
+end HeapCore
+
 end CadaAudit

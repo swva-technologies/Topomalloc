@@ -77,3 +77,9 @@ without Lean's runtime. The cores here do the same, and keep state as well:
   form Lean turns into C, and refuses four planted functions on every run.
 - Lean may move a constant into a module initialiser, which a linked core never runs,
   so the core would read 0. Both gates refuse that as well.
+- The region heap is built on the block tree. Its modules import the tree's core and the
+  proof of it, so the import audit lets a core import a refinement. `cada-heap` depends on
+  `cada-tree`, whose crate links the tree's core once. The check that the heap stands alone
+  includes the parts of the tree that it calls.
+- Cores may multiply and divide 64-bit words, which the heap needs for slot numbers. Lean
+  compiles a product to C's `*`, and a quotient to a test for zero and C's `/`.

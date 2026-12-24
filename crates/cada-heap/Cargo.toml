@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "cada-heap"
+description = "Rust face of the proved region heap (Cada.Core.Heap)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+repository.workspace = true
+authors.workspace = true
+# Names the archive that the build script makes, as in cada-tree.
+links = "cada_heap_core"
+
+# The heap is built on the block tree, and that crate links the tree's core. There is
+# no other dependency: this crate is linked into Odo.
+[dependencies]
+cada-tree = { path = "../cada-tree", version = "0.6" }
+
+[lints]
+workspace = true
