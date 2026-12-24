@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT
-import AllocCore.Spec.BlockTree
-import AllocCore.Spec.Pool
+import Cada.Spec.BlockTree
+import Cada.Spec.Pool
 
 /-!
 # Region heap: specification
@@ -19,7 +19,7 @@ A class may have a budget: enough slabs to hold it are taken at start and never
 given back, so a request inside its budget cannot be refused.
 -/
 
-namespace AllocCore.Heap
+namespace Cada.Heap
 
 /-- Small sizes go up in steps of this many bytes. -/
 def smallStep : Nat := 8
@@ -306,4 +306,4 @@ def exec (s : State) : Request → State × Reply
     | .ok n => (s, .size n)
     | .error r => (s, .refused r)
 
-end AllocCore.Heap
+end Cada.Heap

@@ -13,18 +13,18 @@ cheaply rather than re-proving the whole table):
   from build constants with no hand-written literals — a pure function of its
   parameters. It is the vehicle for the general §9.4/§9.5 obligations below; it is
   **not** the emitted table (the runtime table is the tuned, non-uniform one, whose
-  coverage is proved separately — see `TopoMalloc.Theorems.SizeClass`).
+  coverage is proved separately — see `CadaTable.Theorems.SizeClass`).
 * The machine-checked obligations (W1-4b..e) for `buildTable`: the spacing-dominated
   ratio bound (§9.4), the alignment-dominated waste caveat (§9.4), the layout lemmas
   (§9.5), and lookup totality/coverage (`buildTable_covers`, §9.5). The named
   `size_class_table_covers_all_small_requests` (§33.4) for the *generated tuned*
-  table lives in `TopoMalloc.Theorems.SizeClass`, discharged from the decidable
+  table lives in `CadaTable.Theorems.SizeClass`, discharged from the decidable
   per-granule predicate `coversAllB` that `lake exe check` evaluates (the tuned
   lookup is too large to reduce in the kernel).
 -/
-import TopoMalloc.Range
+import CadaTable.Range
 
-namespace TopoMalloc
+namespace CadaTable
 
 /-- One size class. Field names match the generated table. -/
 structure SizeClassRow where
@@ -295,7 +295,7 @@ theorem uniformClassOf_lt_length (p : Params) (hp : p.Valid) (req : Nat)
 request `1 ≤ req ≤ smallMax` maps to an in-bounds class whose size is at least
 the request (sufficient) and is the smallest such class (minimal): the previous
 class is too small. The named `size_class_table_covers_all_small_requests` for the
-generated tuned table is in `TopoMalloc.Theorems.SizeClass`. -/
+generated tuned table is in `CadaTable.Theorems.SizeClass`. -/
 theorem buildTable_covers (p : Params) (hp : p.Valid) (req : Nat)
     (h1 : 1 ≤ req) (h2 : req ≤ p.smallMax) :
     ∃ row, (buildTable p)[uniformClassOf p req]? = some row ∧
@@ -412,4 +412,4 @@ theorem mem_align_le_maxAlignOf {classes : List SizeClassRow} {r : SizeClassRow}
     (hr : r ∈ classes) : r.align ≤ maxAlignOf classes :=
   mem_align_le_foldl classes 0 hr
 
-end TopoMalloc
+end CadaTable

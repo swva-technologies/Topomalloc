@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
-import AllocCore.Spec.Pool
+import Cada.Spec.Pool
 
 /-!
 # Slot pool: theorems
@@ -9,7 +9,7 @@ capacity, a refusal is true, and a handle that was given back is refused for
 ever after.
 -/
 
-namespace AllocCore.Pool
+namespace Cada.Pool
 
 /-! ## Handles as words -/
 
@@ -528,4 +528,4 @@ theorem no_retirement_before {kind : Kind} {n : Nat} {s : State} (h : start kind
   · have := Nat.mul_le_mul_right generations (show 1 ≤ (run s reqs).retiredCount from h4)
     simp only [State.spent, State.retiredCount] at *; omega
 
-end AllocCore.Pool
+end Cada.Pool

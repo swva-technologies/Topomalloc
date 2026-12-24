@@ -7,7 +7,7 @@ named by an offset and a log2 size. There are no pointers here; the caller
 adds a base address outside the core.
 -/
 
-namespace AllocCore
+namespace Cada
 
 /-- The block `[offset, offset + 2 ^ order)`. -/
 structure Block where
@@ -53,4 +53,4 @@ end Block
 /-- Total size of a list of blocks. -/
 def bytes (bs : List Block) : Nat := (bs.map Block.size).sum
 
-end AllocCore
+end Cada

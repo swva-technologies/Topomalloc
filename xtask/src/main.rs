@@ -64,7 +64,7 @@ fn main() -> ExitCode {
 fn print_help() {
     eprintln!(
         "\
-cargo xtask <command> — TopoMalloc build/CI driver (W0-4)
+cargo xtask <command> — Cada build/CI driver (W0-4)
 
 COMMANDS
   setup [--verify]   install/verify the pinned Lean toolchain (idempotent)
@@ -73,7 +73,7 @@ COMMANDS
   test               run the Rust tests
   fmt   [--check]    rustfmt (--check reproduces the CI gate)
   lint               clippy -D warnings + SPDX + Lean style + markdownlint + shellcheck + deny
-  lean               build the Lean package, run `lake exe check` and the AllocCore audit
+  lean               build the Lean package, run `lake exe check` and the Cada audit
   doc                build docs with -D warnings (broken-link check)
   deny               cargo-deny: licenses + advisories + bans
   ci                 the exact sequence CI runs, end to end"

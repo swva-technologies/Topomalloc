@@ -10,6 +10,7 @@ decisions ended with it. Numbers are never reused.
 | D3 | Build orchestration | `cargo xtask` drives both `cargo` and `lake` |
 | D5 | Licensing | everything in the repository is MIT |
 | D9 | Direction | proved allocator cores for Odo; the Linux allocator is retired |
+| D10 | Name | Cada, short for cadastre |
 
 ## D3 — Build orchestration
 
@@ -35,7 +36,7 @@ Decided by the maintainer on 2026-12-24.
 Odo, a virtual machine monitor for seLe4n, needs a block tree, a slot pool and a
 region heap, each proved. They are written in Lean, compiled to C and linked into
 Rust, so the code that runs is the code that is proved. They live in their own Lake
-library, `AllocCore`, which imports only Lean's core and `Std`. The design, order of
+library, `Cada`, which imports only Lean's core and `Std`. The design, order of
 work and open obligations are in
 [`planning/ALLOC_CORES.md`](../planning/ALLOC_CORES.md).
 
@@ -47,3 +48,13 @@ the last with that code.
 
 The size-class generator and its proofs stay. The region heap does not use them,
 because it needs exact 8-byte steps.
+
+## D10 — The name
+
+Decided by the maintainer on 2026-12-24, before anything pinned a commit: the
+project is **Cada**, short for *cadastre*, the register of who owns which parcel of
+land. The Lean library `AllocCore` became `Cada`, its audit `CadaAudit`, and the
+size-class library `TopoMalloc` became `CadaTable`. Statements and proofs did not
+change. A published Rust crate would need a prefixed name such as `cada-pool`,
+because `cada` is taken on crates.io. `docs/dev_history/` and `planning/SPEC.md`
+describe the old allocator and keep the old name.

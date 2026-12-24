@@ -8,11 +8,11 @@ resolver = "2"
 members = ["tools/size-class-gen", "xtask"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.94"
-repository = "https://github.com/hatter6822/topomalloc"
-authors = ["The TopoMalloc Authors"]
+repository = "https://github.com/swva-technologies/cada"
+authors = ["The Cada Authors"]
 
 # Shared lint policy (W0-6). `clippy -D warnings` is applied in CI on top of
 # these; here we raise the floor for every crate so a fresh crate inherits the

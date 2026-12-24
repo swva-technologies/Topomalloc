@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT
-import AllocCore.Spec.Heap
-import AllocCore.Theorems.Placement
-import AllocCore.Theorems.Pool
+import Cada.Spec.Heap
+import Cada.Theorems.Placement
+import Cada.Theorems.Pool
 
 /-!
 # Region heap: theorems
@@ -12,7 +12,7 @@ refused and changes nothing. Everything here follows from the block tree's and
 the pool's own theorems plus arithmetic on slot offsets.
 -/
 
-namespace AllocCore.Heap
+namespace Cada.Heap
 
 theorem Span.Disjoint.symm {a b : Span} (h : a.Disjoint b) : b.Disjoint a := Or.symm h
 
@@ -923,4 +923,4 @@ theorem exec_invariant {s : State} (hs : s.Invariant) (req : Request) :
       simpa [exec, e] using ⟨this.1, this.2.1⟩
   | usableSize o => rcases e : usableSize s o with r | n <;> simpa [exec, e] using hs
 
-end AllocCore.Heap
+end Cada.Heap

@@ -5,7 +5,7 @@
 
 Two complementary results:
 
-* `TopoMalloc.buildTable_covers` (in `TopoMalloc.SizeClass`) proves coverage, the §9.4
+* `CadaTable.buildTable_covers` (in `CadaTable.SizeClass`) proves coverage, the §9.4
   spacing/waste bounds, and the §9.5 layout lemmas for the *parameterized* uniform table
   — the W1-4b..d obligations, dischargeable for any `Params`.
 * Here, `size_class_table_covers_all_small_requests` proves coverage and
@@ -17,12 +17,12 @@ Two complementary results:
   CI gate) evaluates on the generated table — the DD-1 single-source verification. This
   keeps every theorem on Lean's standard axioms (no `native_decide`).
 -/
-import TopoMalloc.SizeClass
-import TopoMalloc.Generated.SizeClasses
+import CadaTable.SizeClass
+import CadaTable.Generated.SizeClasses
 
-namespace TopoMalloc
+namespace CadaTable
 
-open TopoMalloc.Generated
+open CadaTable.Generated
 
 /-- Granule `g` is sound when the lookup class covers the whole granule: its size is at
 least the granule's largest request `(g+1)·quantum`. -/
@@ -262,4 +262,4 @@ theorem generated_table_spacing_le_two (hsp : spacingOkB = true) :
     Adjacent (fun a b => b.size ≤ 2 * a.size) sizeClasses :=
   (generated_table_spacing hsp).imp (fun _ _ => spacingStep_le_two)
 
-end TopoMalloc
+end CadaTable

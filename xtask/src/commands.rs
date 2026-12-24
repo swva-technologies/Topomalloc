@@ -176,11 +176,7 @@ fn lean_steps(r: &mut Runner<'_>) {
     r.run("lake exe check", "lake", &["exe", "check"]);
     // `lake build` has already run the audit, but a cached build would not notice
     // a new file that nothing imports.
-    r.run(
-        "AllocCore audit",
-        "lake",
-        &["lean", "lean/AllocCoreAudit/Audit.lean"],
-    );
+    r.run("Cada audit", "lake", &["lean", "lean/CadaAudit/Audit.lean"]);
 }
 
 /// Whether the first few lines of a file carry an SPDX identifier (pure; tested).

@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
-import AllocCore.Spec.BlockTree
+import Cada.Spec.BlockTree
 
 /-!
 # One root's tree
@@ -10,7 +10,7 @@ nothing else; and "some free block of order `k` exists" means exactly what it
 says about bytes.
 -/
 
-namespace AllocCore
+namespace Cada
 
 theorem two_pow_pred {o : Nat} (h : 0 < o) : 2 ^ o = 2 ^ (o - 1) + 2 ^ (o - 1) := by
   obtain ⟨n, rfl⟩ : ∃ n, o = n + 1 := ⟨o - 1, by omega⟩
@@ -613,4 +613,4 @@ theorem room {m k : Nat} (t : Tree) : ∀ {base o : Nat}, t.WellFormed m o → 2
       rfl
 
 end BlockTree.Tree
-end AllocCore
+end Cada

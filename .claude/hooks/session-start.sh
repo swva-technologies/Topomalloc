@@ -17,9 +17,9 @@ cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
 
 if command -v cargo >/dev/null 2>&1; then
   cargo run -q -p xtask -- setup \
-    || echo "topomalloc: 'xtask setup' reported issues; continuing (CI re-provisions)."
+    || echo "cada: 'xtask setup' reported issues; continuing (CI re-provisions)."
 else
-  echo "topomalloc: cargo not found — Rust toolchain unavailable in this session." >&2
+  echo "cada: cargo not found — Rust toolchain unavailable in this session." >&2
 fi
 
-echo "topomalloc: session ready — run 'cargo xtask ci' to build, lint, and test."
+echo "cada: session ready — run 'cargo xtask ci' to build, lint, and test."

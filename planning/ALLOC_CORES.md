@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Proved allocator cores for Odo
 
-**Status (2026-12-24, v0.5.0):** specifications written and every statement below
+**Status (2026-12-24, v0.6.0):** specifications written and every statement below
 proved. No running core exists yet. The Linux allocator that this repository used
 to hold was retired in 0.5.0 (decision D9).
 
@@ -17,7 +17,7 @@ small proved primitives and one composition of them, not a general `malloc`:
 | Pool | fixed slots in memory a domain already owns | guest exits and I/O |
 | Region heap | one per process, in one fixed region | setup and control work only |
 
-Topomalloc supplies the mechanism. Odo supplies the policy: reserves per domain,
+Cada supplies the mechanism. Odo supplies the policy: reserves per domain,
 capabilities and every seLe4n system call. Nothing here depends on seLe4n.
 
 ## Decisions
@@ -25,8 +25,8 @@ capabilities and every seLe4n system call. Nothing here depends on seLe4n.
 - **The running code is the proved code.** Each core is written in Lean as a
   specification, a core and a refinement proof, then compiled to C and linked
   into Rust. There is no separate Rust version with a Lean model beside it.
-- **Own Lake library.** `AllocCore` imports `Init` and `Std` only, never seLe4n and
-  never the `TopoMalloc` size-class library. License MIT.
+- **Own Lake library.** `Cada` imports `Init` and `Std` only, never seLe4n and
+  never the `CadaTable` size-class library. License MIT.
 - **Axioms:** `propext`, `Classical.choice`, `Quot.sound`. No `sorry`, `axiom` or
   `native_decide`.
 - **Lean 4.28.0**, the version Odo and seLe4n use. Odo's final plan has one
@@ -35,7 +35,7 @@ capabilities and every seLe4n system call. Nothing here depends on seLe4n.
 - **Offsets and log2 sizes, never pointers.** Bookkeeping is out of band, in
   memory the caller supplies. Capacities are fixed at start. Exhaustion is an
   explicit error, and no input panics.
-- **The specifications are executable**, so `lean/AllocCoreAudit/Examples.lean`
+- **The specifications are executable**, so `lean/CadaAudit/Examples.lean`
   runs them, but they use lists and unbounded numbers. They are not the cores.
 - **The size-class generator is not reused.** The region heap has 512 classes in
   exact 8-byte steps. Lean's runtime rounds a small object to 8 bytes and clears
@@ -48,19 +48,19 @@ capabilities and every seLe4n system call. Nothing here depends on seLe4n.
 
 | Path | Holds |
 |------|-------|
-| `lean/AllocCore/Spec/` | the definitions: `Block`, `BlockTree`, `Pool`, `Heap` |
-| `lean/AllocCore/Theorems/` | the proofs |
-| `lean/AllocCoreAudit/Surface.lean` | **start here:** every promised statement in one file, checked against its proof |
-| `lean/AllocCoreAudit/Examples.lean` | small runs, checked at build time |
-| `lean/AllocCoreAudit/Audit.lean` | fails the build on another axiom, another import, a proof imported by a specification, or a file nothing imports |
+| `lean/Cada/Spec/` | the definitions: `Block`, `BlockTree`, `Pool`, `Heap` |
+| `lean/Cada/Theorems/` | the proofs |
+| `lean/CadaAudit/Surface.lean` | **start here:** every promised statement in one file, checked against its proof |
+| `lean/CadaAudit/Examples.lean` | small runs, checked at build time |
+| `lean/CadaAudit/Audit.lean` | fails the build on another axiom, another import, a proof imported by a specification, or a file nothing imports |
 
 `Core/` and `Refinement/` join them with the running cores. `cargo xtask lean`
 builds and audits all of it.
 
 ## What is proved
 
-Names are in the namespaces `AllocCore.BlockTree`, `AllocCore.Pool` and
-`AllocCore.Heap`.
+Names are in the namespaces `Cada.BlockTree`, `Cada.Pool` and
+`Cada.Heap`.
 
 ### Block tree
 

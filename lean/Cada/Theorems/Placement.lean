@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
-import AllocCore.Theorems.BlockTree
+import Cada.Theorems.BlockTree
 
 /-!
 # Boot-time placement and the core's interface
@@ -10,7 +10,7 @@ refusal means no arrangement exists. The last section states what a refused or
 uncommitted call may change: nothing.
 -/
 
-namespace AllocCore
+namespace Cada
 
 /-! ## Counting bytes -/
 
@@ -339,4 +339,4 @@ theorem exec_invariant {s : State} (hs : s.Invariant) (req : Request) :
       simpa [h] using ⟨this.1, this.2.1⟩
 
 end BlockTree
-end AllocCore
+end Cada

@@ -1,4 +1,4 @@
-# CLAUDE.md — TopoMalloc project rules
+# CLAUDE.md — Cada project rules
 
 These rules bind every contributor, human or agent. This file holds durable rules
 only: status and design live in `planning/ALLOC_CORES.md`, decisions in
@@ -6,21 +6,22 @@ only: status and design live in `planning/ALLOC_CORES.md`, decisions in
 
 ## What this project is
 
-TopoMalloc holds the proved memory allocator cores for Odo, a virtual machine monitor
+Cada holds the proved memory allocator cores for Odo, a virtual machine monitor
 for the seLe4n microkernel: a block tree, a slot pool and a region heap. They are
 specified and proved in Lean 4 and will be compiled to C and linked into Rust.
-Topomalloc supplies the mechanism; Odo supplies the policy and every kernel call.
-Lean 4.28.0, workspace version `0.5.0`.
+Cada supplies the mechanism; Odo supplies the policy and every kernel call.
+Lean 4.28.0, workspace version `0.6.0`.
 
-The general-purpose Linux allocator was retired in 0.5.0. Commit `bd318a8` is the last
-with its code. Do not bring any of it back.
+The project was called TopoMalloc until 0.6.0. Its general-purpose
+Linux allocator was retired in 0.5.0. Commit `bd318a8` is the last with its code. Do
+not bring any of it back.
 
 ## Commands
 
 ```bash
 cargo xtask setup           # install the pinned Lean toolchain
 cargo xtask ci              # the exact sequence CI runs: fmt, gen --check, lint, test, doc, lean
-cargo xtask lean            # lake build, lake exe check, and the AllocCore audit
+cargo xtask lean            # lake build, lake exe check, and the Cada audit
 cargo xtask gen [--check]   # regenerate / verify the size-class table (G-table)
 cargo xtask lint            # clippy -D warnings, SPDX, Lean style, markdownlint, shellcheck, deny
 cargo xtask test            # the Rust tests
@@ -32,11 +33,11 @@ locally with a notice when `lake` is missing; CI always runs them.
 
 ## Absolute rules
 
-- **No `sorry`, `admit`, `axiom` or `native_decide`.** `AllocCore`'s theorems may use
+- **No `sorry`, `admit`, `axiom` or `native_decide`.** `Cada`'s theorems may use
   only `propext`, `Classical.choice` and `Quot.sound`.
-- **`lean/AllocCore` imports only Lean core and `Std`,** never `TopoMalloc` or seLe4n.
-  Specifications never import proofs. `lean/AllocCoreAudit/Audit.lean` enforces both.
-- **A promised statement changes only in `lean/AllocCoreAudit/Surface.lean`,** in a pull
+- **`lean/Cada` imports only Lean core and `Std`,** never `CadaTable` or seLe4n.
+  Specifications never import proofs. `lean/CadaAudit/Audit.lean` enforces both.
+- **A promised statement changes only in `lean/CadaAudit/Surface.lean`,** in a pull
   request that says so. If one turns out false or too strong, stop and report it.
   Never weaken it quietly.
 - **The running code is the proved code.** Never write a core twice, as Rust beside a
@@ -49,7 +50,7 @@ locally with a notice when `lake` is missing; CI always runs them.
   with a `// SAFETY:` comment.
 - **No speed claim without a measurement.**
 - **Never hand-edit the generated table,**
-  `lean/TopoMalloc/Generated/SizeClasses.lean`. Edit
+  `lean/CadaTable/Generated/SizeClasses.lean`. Edit
   `tools/size-class-gen/size-classes.json` and run `cargo xtask gen`.
 - **Every source file starts with an `SPDX-License-Identifier: MIT` header.**
 
@@ -59,7 +60,7 @@ locally with a notice when `lake` is missing; CI always runs them.
 - State theorems so another project can use them: take the kernel or caller as a
   parameter, as `drive` does.
 - Lean: `snake_case` theorems, `lowerCamelCase` definitions, `UpperCamelCase` types,
-  `h`-prefixed hypotheses. Every `AllocCore` declaration has a docstring.
+  `h`-prefixed hypotheses. Every `Cada` declaration has a docstring.
 - Test a new gate by breaking what it checks and confirming it fails.
 - Remove retired code in the change that supersedes it.
 - Use precise edits on existing files, not whole-file rewrites. Never let a background

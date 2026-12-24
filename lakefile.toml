@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: MIT
 # Lake package. `cargo xtask lean` builds it, runs `lake exe check` and audits the
 # proved cores.
-name = "TopoMalloc"
+name = "Cada"
 version = "0.1.0"
-defaultTargets = ["TopoMalloc", "check", "AllocCore", "AllocCoreAudit"]
+defaultTargets = ["CadaTable", "check", "Cada", "CadaAudit"]
 # All Lean sources live under `lean/` (package-level source directory).
 srcDir = "lean"
 
 # The size-class table and its proofs.
 [[lean_lib]]
-name = "TopoMalloc"
+name = "CadaTable"
 
 # `lake exe check` (CI job `lean`): replays the generated size-class table
 # through the Lean well-formedness predicate — the single-source-of-truth loop
@@ -19,14 +19,14 @@ name = "check"
 root = "Check"
 
 # The proved allocator cores: a separate library that imports only Lean's own
-# `Init` and `Std`, never `TopoMalloc` above or seLe4n.
+# `Init` and `Std`, never `CadaTable` above or seLe4n.
 [[lean_lib]]
-name = "AllocCore"
+name = "Cada"
 leanOptions = { autoImplicit = false, relaxedAutoImplicit = false, warningAsError = true, linter.missingDocs = true }
 
 # Building this library checks the one above: which axioms its declarations rest
 # on, what its modules import, and the statement of every promised theorem.
 [[lean_lib]]
-name = "AllocCoreAudit"
-roots = ["AllocCoreAudit.Audit", "AllocCoreAudit.Surface", "AllocCoreAudit.Examples"]
+name = "CadaAudit"
+roots = ["CadaAudit.Audit", "CadaAudit.Surface", "CadaAudit.Examples"]
 leanOptions = { autoImplicit = false, relaxedAutoImplicit = false, warningAsError = true, linter.missingDocs = true }

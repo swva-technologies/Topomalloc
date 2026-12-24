@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
-import AllocCore.Spec.Block
+import Cada.Spec.Block
 
 /-!
 # Block tree: specification
@@ -22,7 +22,7 @@ Splits come before merges: free buddies are joined only when no free block is
 large enough.
 -/
 
-namespace AllocCore.BlockTree
+namespace Cada.BlockTree
 
 /-- What a root has been divided into. -/
 inductive Tree where
@@ -366,4 +366,4 @@ def exec (s : State) : Request → State × Reply
     | .error r => (s, .refused r)
   | .abort _ => (s, .done)
 
-end AllocCore.BlockTree
+end Cada.BlockTree
