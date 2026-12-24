@@ -10,7 +10,7 @@ environment and never from source text:
 
 * **Axioms.** Every declaration in an `AllocCore` module rests on `propext`,
   `Classical.choice` and `Quot.sound` at most. That rules out `sorry`, a stray
-  `axiom`, `native_decide`, and the RSEQ axioms of the `TopoMalloc` model.
+  `axiom` and `native_decide`.
 * **Imports.** Everything an `AllocCore` module reaches is `Init`, `Std` or
   `AllocCore`.
 * **Layers.** `Spec` imports nothing above `Spec`, so a specification cannot be

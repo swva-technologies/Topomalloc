@@ -2,8 +2,8 @@
   "_comment": [
     "GOLDEN size-class table \u2014 the single source of truth (DD-1, W0-14d / W1-4e).",
     "tools/size-class-gen reads this file, re-validates every Section 9.3/9.4/9.5 invariant,",
-    "and emits the Rust table, the C header, and the Lean table; CI golden-diffs the emitted",
-    "artifacts (G-table, W0-5e). Never hand-edit the emitted files; edit this golden and re-run",
+    "and emits the Lean table; CI golden-diffs the emitted",
+    "file (G-table, W0-5e). Never hand-edit the emitted file; edit this golden and re-run",
     "`cargo xtask gen`.",
     "",
     "This is the TUNED table (W1-4e, M1): 72 classes covering [1, 32768] B. The tiny/alignment",

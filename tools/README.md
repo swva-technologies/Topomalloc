@@ -1,9 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
-# `tools/` — build-time and validation tools
-
-These host tools are driven by `cargo xtask` and are not allocator runtime code.
+# `tools/` — build-time tools
 
 | Tool | Purpose |
 |------|---------|
-| `size-class-gen` | Single source of truth for size classes. It validates the golden JSON and emits Rust, C, and Lean tables; CI fails on generated-output drift. |
-| `trace-replay` | Parses SPEC traces and replays them against the executable model/differential harness, checking ownership and well-formedness boundaries. |
+| `size-class-gen` | Validates the golden `size-classes.json` and emits the Lean table that the proofs in `lean/TopoMalloc/` are about. `cargo xtask gen --check` fails if the two differ. |

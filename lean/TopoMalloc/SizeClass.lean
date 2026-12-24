@@ -10,7 +10,7 @@ cheaply rather than re-proving the whole table):
   truth — 72 non-uniform classes to 32 KiB) through it, closing the DD-1 loop on
   the Lean side.
 * `Params` + `buildTable` (W1-4a): a *parameterized uniform* table that derives
-  from build constants with no hand-written literals — a pure function of the D4
+  from build constants with no hand-written literals — a pure function of its
   parameters. It is the vehicle for the general §9.4/§9.5 obligations below; it is
   **not** the emitted table (the runtime table is the tuned, non-uniform one, whose
   coverage is proved separately — see `TopoMalloc.Theorems.SizeClass`).
@@ -22,12 +22,11 @@ cheaply rather than re-proving the whole table):
   per-granule predicate `coversAllB` that `lake exe check` evaluates (the tuned
   lookup is too large to reduce in the kernel).
 -/
-import TopoMalloc.Types
+import TopoMalloc.Range
 
 namespace TopoMalloc
 
-/-- One size class. Field names match the generated Lean table and the Rust
-`SizeClassRow`. -/
+/-- One size class. Field names match the generated table. -/
 structure SizeClassRow where
   size : Nat
   align : Nat
@@ -92,10 +91,10 @@ def tableOk (pageSize quantum smallMax : Nat) (rows : List SizeClassRow) : Bool 
         | none => false)
 
 /- ------------------------------------------------------------------------- -/
-/- W1-4a — the parameterized builder (no literals: the table derives from D4). -/
+/- W1-4a — the parameterized builder (no literals: the table derives from the constants below). -/
 /- ------------------------------------------------------------------------- -/
 
-/-- The D4 build constants the table derives from (§9.4 / Appendix C). -/
+/-- The build constants the table derives from (§9.4 / Appendix C). -/
 structure Params where
   /-- Allocator page size in bytes. -/
   page : Nat

@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: A correctness, safety, or build problem (NOT a security vulnerability)
+about: A wrong statement, proof, tool or build problem (NOT a security vulnerability)
 title: "[bug] "
 labels: bug
 ---
@@ -14,19 +14,13 @@ labels: bug
 
 ## Environment
 
-- TopoMalloc commit / version:
-- Profile (performance/hardened/debug/...):
-- Backend (posix / sele4n-sim):
-- Architecture (x86-64 / aarch64):
-- Toolchain (`rustc --version`, Lean version if relevant):
+- Commit / version:
+- Toolchain (`lean --version`, `rustc --version`):
 
 ## Reproducer
 
-<!-- Minimal steps or code. A failing `cargo xtask test` invocation, a trace that
-diverges on replay, or a property-test seed is ideal. -->
+<!-- The smallest `#eval`, `example` or command that shows it. -->
 
 ## Expected vs actual
 
-## Relevant invariant / SPEC section
-
-<!-- If known, the safety invariant (S-00x) or SPEC section this violates. -->
+## Theorem or document affected
