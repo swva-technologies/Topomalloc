@@ -14,8 +14,8 @@ environment and never from source text:
 * **Imports.** Everything a `Cada` module reaches is `Init`, `Std` or
   `Cada`.
 * **Layers.** `Spec` imports nothing above `Spec`, so a specification cannot be
-  written in terms of what is proved about it. A module in no known layer is
-  refused.
+  written in terms of what is proved about it, or of the code that runs. A module
+  in no known layer is refused.
 * **Coverage.** Every file under `lean/Cada/` is a module this audit
   loaded.
 
@@ -32,10 +32,12 @@ def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
 /-- The layer of a `Cada` module, or `none` in no known layer. -/
 def moduleLayer? : Name → Option Nat
-  | `Cada => some 2
+  | `Cada => some 3
   | n => match n.components with
     | `Cada :: `Spec :: _ => some 0
     | `Cada :: `Theorems :: _ => some 1
+    | `Cada :: `Core :: _ => some 1
+    | `Cada :: `Refinement :: _ => some 2
     | _ => none
 
 /-- The module a source path under `root` names. -/

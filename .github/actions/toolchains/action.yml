@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT
+# Installs the pinned Rust and Lean toolchains. The Rust crates compile the proved
+# cores from Lean, so every job that builds them needs both.
+name: Toolchains
+description: Install the pinned Rust and Lean toolchains, with their caches
+runs:
+  using: composite
+  steps:
+    - name: Install pinned Rust toolchain
+      shell: bash
+      run: rustup show active-toolchain || rustup toolchain install
+    - uses: Swatinem/rust-cache@v2
+    - name: Install zstd (toolchain archive format)
+      shell: bash
+      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zstd
+    - name: Cache Lean toolchain
+      uses: actions/cache@v4
+      with:
+        path: ~/.elan
+        key: lean-${{ hashFiles('lean-toolchain') }}
+    - name: Install pinned Lean toolchain
+      shell: bash
+      run: bash scripts/setup_lean.sh
+    - name: Cache Lake build
+      uses: actions/cache@v4
+      with:
+        path: .lake
+        key: lake-${{ hashFiles('lean-toolchain', 'lakefile.toml', 'lean/**/*.lean') }}

@@ -11,6 +11,7 @@ decisions ended with it. Numbers are never reused.
 | D5 | Licensing | everything in the repository is MIT |
 | D9 | Direction | proved allocator cores for Odo; the Linux allocator is retired |
 | D10 | Name | Cada, short for cadastre |
+| D11 | Linking a core | compiled alone, without Lean's runtime, over the caller's words |
 
 ## D3 — Build orchestration
 
@@ -58,3 +59,21 @@ size-class library `TopoMalloc` became `CadaTable`. Statements and proofs did no
 change. A published Rust crate would need a prefixed name such as `cada-pool`,
 because `cada` is taken on crates.io. `docs/dev_history/` and `planning/SPEC.md`
 describe the old allocator and keep the old name.
+
+## D11 — How a running core is linked
+
+Odo's pilot (its VM2.8) confirmed that Lean compiled to C can be linked into Rust
+without Lean's runtime. The cores here do the same, and keep state as well:
+
+- A core's state is 64-bit words the caller owns. Lean sees them as a `Mem`, C as a
+  bare `uint64_t *`. Two one-line C definitions, a load and a store, connect the two
+  and are trusted. Both take a proof that the index is in bounds.
+- A store happens in place. That is right only if no second reference to the old
+  contents exists. Lean's compiler makes one only by changing a reference count, which
+  needs its runtime, so such a core does not link. The audit of the compiled form
+  refuses it too.
+- Two gates enforce this. `crates/cada-pool/build.rs` links the core by itself and
+  fails on any undefined symbol or any data. `lean/CadaAudit/Compiled.lean` reads the
+  form Lean turns into C, and refuses four planted functions on every run.
+- Lean may move a constant into a module initialiser, which a linked core never runs,
+  so the core would read 0. Both gates refuse that as well.

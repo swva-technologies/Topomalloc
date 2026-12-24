@@ -1,0 +1,93 @@
+-- SPDX-License-Identifier: MIT
+import Cada.Spec.Pool
+
+/-!
+Runs the pool's specification on pseudo-random requests and prints what it
+answers, for `cada-image` to compare with the compiled core. The proof already
+says that they agree; the replay checks what the proof has to trust, which is
+Lean's compiler, the C compiler and the two memory primitives.
+
+The output is decimal numbers. A run is `capacity batch count` and then `count`
+calls. A call is `0 0` for take, `1 n` for take many, `2 handle` for resolve or
+`3 handle` for release, then its answer: a status (0 done, 1 exhausted, 2 stale)
+and, when that is 0, a handle, or a count and as many handles, or an index, or
+nothing.
+-/
+
+open Cada.Pool
+
+/-- What the generator keeps between calls. -/
+structure Gen where
+  /-- The pool. -/
+  pool : State
+  /-- Its random state. -/
+  seed : UInt64
+  /-- Handles issued and not given back. -/
+  held : Array Handle := #[]
+  /-- Handles given back. -/
+  gone : Array Handle := #[]
+
+/-- A number below `n`. -/
+def draw (g : Gen) (n : Nat) : Nat × Gen :=
+  let s := g.seed * 6364136223846793005 + 1442695040888963407
+  ((s >>> 33).toNat % n, { g with seed := s })
+
+/-- A handle to try: usually a held one, else one given back, a near miss or noise. -/
+def pick (g : Gen) : Handle × Gen :=
+  let (kind, g) := draw g 8
+  let (i, g) := draw g (max 1 g.held.size)
+  let (j, g) := draw g (max 1 g.gone.size)
+  match kind with
+  | 0 => (g.gone.getD j ⟨0, 0⟩, g)
+  | 1 => let h := g.held.getD i ⟨0, 0⟩; (⟨h.index, h.generation + 1⟩, g)
+  | 2 => (⟨g.pool.capacity % maxCapacity, 0⟩, g)
+  | 3 => (.decode g.seed.toNat, g)
+  | _ => (g.held.getD i ⟨0, 0⟩, g)
+
+/-- One call: what to print and the state after. `eager` of 8 calls take. -/
+def call (g : Gen) (eager batch : Nat) : String × Gen :=
+  let (k, g) := draw g 8
+  if k < eager then
+    let (many, g) := draw g 3
+    if many = 0 then
+      let (n, g) := draw g (batch + 3)
+      let (s, r) := exec g.pool (.takeMany (min n batch))
+      match r with
+      | .taken hs => (s!"1 {n} 0 {hs.length} {" ".intercalate (hs.map (s!"{·.encode}"))}",
+          { g with pool := s, held := g.held ++ hs.toArray })
+      | _ => (s!"1 {n} 1", { g with pool := s })
+    else
+      let (s, r) := exec g.pool .take
+      match r with
+      | .taken [h] => (s!"0 0 0 {h.encode}", { g with pool := s, held := g.held.push h })
+      | _ => ("0 0 1", { g with pool := s })
+  else
+    let (h, g) := pick g
+    if k = 7 then
+      match exec g.pool (.resolve h) with
+      | (s, .slot i) => (s!"2 {h.encode} 0 {i}", { g with pool := s })
+      | (s, _) => (s!"2 {h.encode} 2", { g with pool := s })
+    else
+      match exec g.pool (.releaseHandle h) with
+      | (s, .done) => (s!"3 {h.encode} 0",
+          { g with pool := s, held := g.held.erase h, gone := g.gone.push h })
+      | (s, _) => (s!"3 {h.encode} 2", { g with pool := s })
+
+/-- One run. The first half mostly takes and the second mostly gives back. -/
+def printRun (capacity batch count : Nat) (seed : UInt64) : IO Unit := do
+  let .ok pool := start .tagged capacity | throw (IO.userError "no such pool")
+  IO.println s!"{capacity} {batch} {count}"
+  let mut g : Gen := { pool, seed }
+  for i in [0:count] do
+    let (line, g') := call g (if i < count / 2 then 6 else 3) batch
+    IO.println line
+    g := g'
+
+/-- Every shape near a word boundary at each level, and the largest pool. -/
+def main : IO Unit := do
+  let mut seed : UInt64 := 1
+  for (capacity, batch, count) in
+      [(1, 1, 60), (2, 2, 100), (63, 7, 300), (64, 64, 300), (65, 5, 400), (128, 16, 400),
+       (200, 33, 600), (4095, 300, 200), (4096, 64, 60), (4097, 700, 60), (65536, 9, 12)] do
+    printRun capacity batch count seed
+    seed := seed + 1

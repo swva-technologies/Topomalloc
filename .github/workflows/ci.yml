@@ -29,9 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/toolchains
       - name: Install markdownlint
         run: npm install -g markdownlint-cli2
       - name: Install cargo-deny
@@ -57,9 +55,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/toolchains
       - run: cargo xtask test
 
   # rustdoc with -D warnings (broken intra-doc links fail the build).
@@ -68,35 +64,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/toolchains
       - run: cargo xtask doc
 
   # The Lean package builds, `lake exe check` passes and the proved cores pass
-  # their audit. Lean is installed by the same script `xtask setup` uses.
+  # their audits.
   lean:
     name: lean
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: lean
-      - name: Install zstd (toolchain archive format)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zstd
-      - name: Cache Lean toolchain
-        uses: actions/cache@v4
-        with:
-          path: ~/.elan
-          key: lean-${{ hashFiles('lean-toolchain') }}
-      - name: Install pinned Lean toolchain
-        run: bash scripts/setup_lean.sh
-      - name: Cache Lake build
-        uses: actions/cache@v4
-        with:
-          path: .lake
-          key: lake-${{ hashFiles('lean-toolchain', 'lakefile.toml', 'lean/**/*.lean') }}
+      - uses: ./.github/actions/toolchains
       - run: cargo xtask lean
+
+  # The linked cores on their real target: the specification's answers are replayed
+  # on an emulated Cortex-A76, and each call is held to its instruction budget.
+  image:
+    name: image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/toolchains
+      - name: Install QEMU
+        run: sudo apt-get install -y --no-install-recommends qemu-system-arm
+      - run: cargo xtask image

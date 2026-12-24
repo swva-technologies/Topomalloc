@@ -23,6 +23,6 @@ date with you.
 - A theorem in `lean/CadaAudit/Surface.lean` whose statement does not mean what
   its comment says, or that holds only because its hypotheses cannot be met.
 - A way past the audit: an axiom, `sorry` or outside import that it does not catch.
-- Once the running cores exist: any input that makes one hand out overlapping memory,
+- Any input to a running core that makes it hand out overlapping memory,
   accept a bad free or a stale handle, or panic.
 - A weakness in the build or CI.

@@ -14,9 +14,12 @@ The block tree, slot pool and region heap that Odo will link. Read
 |------|---------|
 | `Cada/Spec/` | executable specifications |
 | `Cada/Theorems/` | their proofs |
+| `Cada/Core/` | the code that runs, on machine words, with the proofs of its invariants |
+| `Cada/Refinement/` | proofs that the running code does what the specification says |
 | `CadaAudit/Surface.lean` | every promised statement, checked against its proof |
 | `CadaAudit/Examples.lean` | small runs, checked at build time |
 | `CadaAudit/Audit.lean` | fails the build on another axiom, another import, or a file nothing imports |
+| `CadaAudit/Compiled.lean` | fails the build if a core compiles to anything but word arithmetic, loads and stores |
 
 ## `CadaTable` — the size-class table
 
@@ -36,5 +39,5 @@ so those theorems also rest on Lean's compiler.
 
 ```sh
 cargo xtask setup      # installs the pinned toolchain
-cargo xtask lean       # lake build, lake exe check, and the Cada audit
+cargo xtask lean       # lake build, lake exe check, and the audits
 ```

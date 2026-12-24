@@ -1,8 +1,9 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Proved allocator cores for Odo
 
-**Status (2026-12-24, v0.6.0):** specifications written and every statement below
-proved. No running core exists yet. The Linux allocator that this repository used
+**Status (2026-12-24, v0.6.1):** specifications written and every statement below
+proved. The pool runs: it is proved to match its specification and linked into Rust. The
+block tree and region heap have no running core yet. The Linux allocator that this repository used
 to hold was retired in 0.5.0 (decision D9).
 
 ## Purpose
@@ -50,12 +51,17 @@ capabilities and every seLe4n system call. Nothing here depends on seLe4n.
 |------|-------|
 | `lean/Cada/Spec/` | the definitions: `Block`, `BlockTree`, `Pool`, `Heap` |
 | `lean/Cada/Theorems/` | the proofs |
+| `lean/Cada/Core/` | the code that runs |
+| `lean/Cada/Refinement/` | proofs that it does what the specification says |
 | `lean/CadaAudit/Surface.lean` | **start here:** every promised statement in one file, checked against its proof |
 | `lean/CadaAudit/Examples.lean` | small runs, checked at build time |
 | `lean/CadaAudit/Audit.lean` | fails the build on another axiom, another import, a proof imported by a specification, or a file nothing imports |
+| `lean/CadaAudit/Compiled.lean` | fails the build if a core compiles to an allocation, a reference count or a call out |
+| `crates/cada-pool` | the pool's Rust face, and the build that links the core by itself |
+| `crates/cada-image` | the test program: replay and instruction counts |
 
-`Core/` and `Refinement/` join them with the running cores. `cargo xtask lean`
-builds and audits all of it.
+`cargo xtask lean` builds and audits the Lean side, `cargo xtask test` and
+`cargo xtask image` the linked code.
 
 ## What is proved
 
@@ -91,6 +97,82 @@ proves from seLe4n's theorems.
 | A slot retires rather than wrap its generation | `no_retirement_before`, `plain_never_retires` |
 | A handle is 64 bits: 16 of index, 48 of generation | `encode_lt`, `decode_encode` |
 
+### The pool that runs
+
+The running pool is `Cada.Core.Pool`. Names below are in `Cada.Core.Pool` too; the
+proofs are in `lean/Cada/Refinement/Pool.lean`.
+
+| Fact | Theorem |
+|------|---------|
+| Each call changes the state and answers as the specification does, on every argument | `take_eq`, `takeMany_eq`, `resolve_eq`, `releaseHandle_eq` |
+| So does any sequence of calls | `run_eq` |
+| Starting works over any large enough memory, for exactly the possible shapes | `start_eq`, `poolWords_valid`, `toNat_poolWords` |
+| A handle given back is refused for ever | `released_handle_stale` |
+| No access leaves the pool's memory | by type: `Mem.get` and `Mem.set` take the proof |
+| The words always hold a well-formed pool | by type: `Pool.wf` |
+
+`run_eq` carries every theorem about the specification's pool to the running one;
+`released_handle_stale` is an example of its use.
+
+**C ABI.** Each call takes the pool's memory and returns the same pointer. Its status
+is in word 0 (0 done, 1 exhausted, 2 stale) and its answer in word 1.
+
+| Function | Answer |
+|----------|--------|
+| `cada_pool_words(capacity, batch)` | returns the words of memory needed, or 0 if there is no such pool |
+| `cada_pool_start(capacity, batch, memory)` | |
+| `cada_pool_take(pool)` | the handle |
+| `cada_pool_take_many(pool, most)` | how many; their handles are in the last `batch` words |
+| `cada_pool_resolve(pool, handle)` | the slot's index |
+| `cada_pool_release_handle(pool, handle)` | |
+
+**Rust.** `cada_pool::Pool<'a, T>`: `words`, `start`, `take`, `take_many`, `release`,
+`resolve`, `release_handle`. `T` names the pool, so another pool's slot does not fit.
+
+**Bookkeeping.** `8 * (21 + capacity + ceil(capacity / 64) + batch)` bytes, all in the
+caller's memory. The compiled core is 2,156 bytes of code and no data.
+
+| Slots | Batch | Bytes |
+|------:|------:|------:|
+| 64 | 8 | 752 |
+| 1,024 | 32 | 8,744 |
+| 8,192 | 32 | 66,984 |
+| 65,536 | 64 | 533,160 |
+
+**Work per call.** `take`, `resolve` and `release_handle` contain no loop.
+`take_many(k)` loops at most `min(k, batch)` times and `start` once per word.
+
+**Instructions per call.** Measured by `cargo xtask image` on QEMU's Cortex-A76, on a
+pool of 8,192 slots with the lower half taken, averaged over 1,000 calls (100 for
+`take_many`). The second column is the same layout and algorithm written directly in
+Rust. These are instruction counts, not times; nothing has run on the board.
+
+| Call | Compiled from Lean | Written in Rust |
+|------|-------------------:|----------------:|
+| `take` | 52.1 | 42.0 |
+| `resolve` | 16.0 | 18.0 |
+| `release` | 31.1 | 34.1 |
+| `release`, refused as stale | 17.0 | 21.0 |
+| `take_many`, 32 slots | 1,689.7 | 1,815.2 |
+
+A `take` costs more because the core checks each of the processor's three
+trailing-zero counts instead of trusting it. The other rows are lower because the Rust
+version checks its array bounds at run time and the core has proved them. CI fails if a
+call costs over 16 instructions more than the Rust version, the budget Odo's pilot uses.
+
+**Trusted, beyond Lean's kernel and the three axioms.**
+
+- Lean's compiler, the C compiler, the Rust compiler and the linker.
+- `Mem.get` and `Mem.set`: one C load and one C store.
+- The Rust face's `unsafe` calls: that the memory is the pool's alone and is as long as
+  `cada_pool_words` said. A C assertion checks each function's type.
+
+The processor's trailing-zero count is **not** trusted. The proofs take it to be any
+number at all, and the core falls back to its own search if it is wrong.
+
+As a test of what is trusted, 2,492 calls answered by the executable specification are
+replayed against the linked core on the host and on the emulated target.
+
 ### Region heap
 
 | Required | Theorem |
@@ -123,12 +205,13 @@ they hold, which the brief did not spell out.
    `free` takes no generation, so no allocator with this interface can tell.
 5. **A tagged slot retires after 2^48 releases.** A theorem that a tagged pool is
    never exhausted needs a bound on releases; `no_retirement_before` takes one.
-   The heap's slabs are plain pools and never retire, so budgets do not erode.
+   The heap's slabs are plain pools and never retire, so budgets do not erode. The
+   running pool is tagged only; plain pools come with the heap's core.
 6. **Handles must not outlive their pool.** A pool started again over the same
    memory counts from generation 0.
 7. **`take_many(k)` may return fewer than `k`.** It returns what is free up to `k`
    and refuses only when nothing is. This was a choice; all-or-nothing is a small
-   change.
+   change. One call also takes no more than the batch limit fixed at start.
 8. **One `take` can need many kernel calls.** With lazy merging the bound is
    `max(maxOrder - k, 2^(k - minOrder) - 1) + 1`. Rebuilding 1 GiB from 2 MiB
    blocks can take 511 merges. If the kernel refuses part way, the splits and
@@ -139,16 +222,17 @@ they hold, which the brief did not spell out.
 | # | Work | Waits for | Odo's row |
 |---|------|-----------|-----------|
 | 1 | Specifications and theorem statements | done | Y1, Lake part |
-| 2 | Pool: core, refinement, Rust face, tests, allocation gate | Odo's VM2.8 | Y1 crates, Y2 |
+| 2 | Pool: core, refinement, Rust face, tests, allocation gate | done | Y1 crates, Y2 |
 | 3 | Block tree: the same | 2 | Y3 |
 | 4 | Region heap: the same | 2 and 3 | Y4 |
-| 5 | Instructions per call on AArch64, beside the same operation in plain Rust | each core | |
+| 5 | Instructions per call on AArch64, beside the same operation in plain Rust | pool done; each other core | |
 | 6 | Hand back to Odo | 5 | |
 
-Odo's VM2.8 confirms how a Lean core is linked into Rust. No running core is
-written before that.
+Odo's VM2.8 confirmed how a Lean core is linked into Rust; see decision D11.
 
-### Owed by the running cores
+### Owed by each running core
+
+The pool meets these. The block tree and region heap still owe them.
 
 - A refinement proof from each core to its specification here.
 - A bound on machine work per call. The bounds above count tree steps, not

@@ -8,9 +8,9 @@ only: status and design live in `planning/ALLOC_CORES.md`, decisions in
 
 Cada holds the proved memory allocator cores for Odo, a virtual machine monitor
 for the seLe4n microkernel: a block tree, a slot pool and a region heap. They are
-specified and proved in Lean 4 and will be compiled to C and linked into Rust.
+specified and proved in Lean 4, compiled to C and linked into Rust.
 Cada supplies the mechanism; Odo supplies the policy and every kernel call.
-Lean 4.28.0, workspace version `0.6.0`.
+Lean 4.28.0, workspace version `0.6.1`.
 
 The project was called TopoMalloc until 0.6.0. Its general-purpose
 Linux allocator was retired in 0.5.0. Commit `bd318a8` is the last with its code. Do
@@ -20,16 +20,18 @@ not bring any of it back.
 
 ```bash
 cargo xtask setup           # install the pinned Lean toolchain
-cargo xtask ci              # the exact sequence CI runs: fmt, gen --check, lint, test, doc, lean
-cargo xtask lean            # lake build, lake exe check, and the Cada audit
+cargo xtask ci              # the exact sequence CI runs: fmt, gen --check, lint, test, image, doc, lean
+cargo xtask lean            # lake build, lake exe check, and the audits
 cargo xtask gen [--check]   # regenerate / verify the size-class table (G-table)
 cargo xtask lint            # clippy -D warnings, SPDX, Lean style, markdownlint, shellcheck, deny
 cargo xtask test            # the Rust tests
+cargo xtask image           # replay the specification on an emulated Cortex-A76, count instructions
 cargo xtask fmt --check
 ```
 
-`cargo xtask` is the single entry point for developers and CI. Lean steps are skipped
-locally with a notice when `lake` is missing; CI always runs them.
+`cargo xtask` is the single entry point for developers and CI. Building the crates needs
+Lean, because it compiles the cores. The run in `image` is skipped with a notice when
+`qemu-system-aarch64` is missing; CI always runs it.
 
 ## Absolute rules
 
@@ -41,13 +43,17 @@ locally with a notice when `lake` is missing; CI always runs them.
   request that says so. If one turns out false or too strong, stop and report it.
   Never weaken it quietly.
 - **The running code is the proved code.** Never write a core twice, as Rust beside a
-  Lean model. No running core is written before Odo's pilot (VM2.8) confirms the
-  linking form.
+  Lean model. A core is `lean/Cada/Core/`, its proof `lean/Cada/Refinement/`, and its
+  safe Rust face `crates/cada-<core>`. The Rust pool in `crates/cada-image` exists only
+  to compare instruction counts; nothing may use it.
 - **A core allocates nothing, never panics, and is total on every input,** with steps
   bounded by its configuration.
 - **No external crates in a core's Rust face,** dev-dependencies included. It is
   `no_std` without `alloc`. `unsafe` appears only at calls into the linked core, each
-  with a `// SAFETY:` comment.
+  with a `// SAFETY:` comment, and in the bare-metal part of the test program.
+- **A core stands alone.** It uses no part of Lean's runtime, and memory only through
+  `Mem.get` and `Mem.set`. The build links each core by itself, and
+  `lean/CadaAudit/Compiled.lean` reads its compiled form. Never relax either.
 - **No speed claim without a measurement.**
 - **Never hand-edit the generated table,**
   `lean/CadaTable/Generated/SizeClasses.lean`. Edit

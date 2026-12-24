@@ -35,7 +35,7 @@ pub fn setup(root: &Path, args: &[String]) -> Outcome {
     r.finish()
 }
 
-/// `build` — build the Rust tools and, when `lake` is present, the Lean package.
+/// `build` — build the Rust crates and the Lean package.
 pub fn build(root: &Path) -> Outcome {
     let mut r = Runner::new(root);
     r.run("cargo build", "cargo", &["build", "--workspace"]);
@@ -59,6 +59,14 @@ pub fn gen(root: &Path, args: &[String]) -> Outcome {
 pub fn test(root: &Path) -> Outcome {
     let mut r = Runner::new(root);
     r.run("workspace tests", "cargo", &["test", "--workspace"]);
+    r.finish()
+}
+
+/// `image` — replay the specification against the cores on their real target and
+/// hold each call to its instruction budget.
+pub fn image(root: &Path) -> Outcome {
+    let mut r = Runner::new(root);
+    image_steps(&mut r);
     r.finish()
 }
 
@@ -103,6 +111,7 @@ pub fn ci(root: &Path) -> Outcome {
     );
     lint_steps(&mut r, root);
     r.run("workspace tests", "cargo", &["test", "--workspace"]);
+    image_steps(&mut r);
     doc_steps(&mut r);
     lean_steps(&mut r);
     r.finish()
@@ -138,6 +147,22 @@ fn lint_steps(r: &mut Runner<'_>, root: &Path) {
             "warnings",
         ],
     );
+    r.run(
+        "clippy -D warnings, for the cores' target",
+        "cargo",
+        &[
+            "clippy",
+            "--target",
+            TARGET,
+            "-p",
+            "cada-pool",
+            "-p",
+            "cada-image",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    );
     r.record("SPDX headers", check_spdx(root));
     r.record("Lean style", check_lean_style(root));
     markdownlint_step(r);
@@ -165,8 +190,8 @@ fn markdownlint_step(r: &mut Runner<'_>) {
     }
 }
 
-/// Build and check the Lean package. A missing `lake` is a non-fatal skip, so a
-/// fresh clone without Lean stays green; CI installs it.
+/// Build and check the Lean package. A missing `lake` is a non-fatal skip here, so
+/// that the size-class tools work without Lean; CI installs it.
 fn lean_steps(r: &mut Runner<'_>) {
     if !have("lake") {
         r.note("lake not found; skipping the Lean build and checks (`cargo xtask setup` installs it; CI runs them).");
@@ -177,6 +202,55 @@ fn lean_steps(r: &mut Runner<'_>) {
     // `lake build` has already run the audit, but a cached build would not notice
     // a new file that nothing imports.
     r.run("Cada audit", "lake", &["lean", "lean/CadaAudit/Audit.lean"]);
+    r.run(
+        "compiled-core audit",
+        "lake",
+        &["lean", "lean/CadaAudit/Compiled.lean"],
+    );
+}
+
+/// Where the cores run.
+const TARGET: &str = "aarch64-unknown-none-softfloat";
+
+/// Build the bare-metal test program and run it. A missing QEMU is a non-fatal
+/// skip; CI installs it.
+fn image_steps(r: &mut Runner<'_>) {
+    let built = r.run(
+        "build the cores for their target",
+        "cargo",
+        &["build", "--release", "--target", TARGET, "-p", "cada-image"],
+    );
+    if !have("qemu-system-aarch64") {
+        r.note("qemu-system-aarch64 not found; skipping the run (CI runs it). Install: apt-get install qemu-system-arm");
+        return;
+    }
+    if !built {
+        return;
+    }
+    let program = format!("target/{TARGET}/release/cada-image");
+    // `-icount` makes the instruction counts exact. `timeout` ends a hang.
+    r.run(
+        "replay on an emulated Cortex-A76",
+        "timeout",
+        &[
+            "120",
+            "qemu-system-aarch64",
+            "-machine",
+            "virt",
+            "-cpu",
+            "cortex-a76",
+            "-m",
+            "128M",
+            "-icount",
+            "shift=0",
+            "-nodefaults",
+            "-nographic",
+            "-semihosting-config",
+            "enable=on,target=native",
+            "-kernel",
+            &program,
+        ],
+    );
 }
 
 /// Whether the first few lines of a file carry an SPDX identifier (pure; tested).
