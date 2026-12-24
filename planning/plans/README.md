@@ -4,6 +4,9 @@
 **Implements:** [`../SPEC.md`](../SPEC.md) (TopoMalloc Specification, rev 0.3)
 **Supersedes:** the former single-file `../WORKSTREAM_PLAN.md` (now a redirect)
 
+> **Frozen (2026-12-24).** This plan describes the Linux allocator, which is to be retired. New work follows
+> [`../ALLOC_CORES.md`](../ALLOC_CORES.md); see decision D9 in [`docs/DECISIONS.md`](../../docs/DECISIONS.md).
+
 This is the **front door** to the TopoMalloc implementation plan. The plan is split into one overview (this
 file) plus ten focused **domain plans**, each owning a coherent set of workstreams. This file carries the
 cross-cutting spine — principles, the central architectural seam, ratified decisions, the milestone ladder,

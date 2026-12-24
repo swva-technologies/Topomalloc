@@ -332,6 +332,7 @@ pub fn lean(root: &Path, _args: &[String]) -> Outcome {
     }
     r.run("lake build", "lake", &["build"]);
     r.run("lake exe check", "lake", &["exe", "check"]);
+    alloc_core_audit_step(&mut r);
     r.finish()
 }
 
@@ -692,6 +693,16 @@ fn markdownlint_step(r: &mut Runner<'_>) {
     }
 }
 
+/// Elaborate the audit of the proved allocator cores. `lake build` has already
+/// run it, but a cached build would not notice a new file that nothing imports.
+fn alloc_core_audit_step(r: &mut Runner<'_>) {
+    r.run(
+        "AllocCore audit",
+        "lake",
+        &["lean", "lean/AllocCoreAudit/Audit.lean"],
+    );
+}
+
 /// Build + check the Lean package. `gating` controls whether a *present* `lake`
 /// that fails is a hard failure (true in CI). A missing `lake` is always a
 /// non-fatal skip so a fresh clone without Lean stays green.
@@ -702,6 +713,7 @@ fn lean_steps(r: &mut Runner<'_>, _gating: bool) {
     }
     r.run("lake build", "lake", &["build"]);
     r.run("lake exe check", "lake", &["exe", "check"]);
+    alloc_core_audit_step(r);
 }
 
 fn fuzz_steps(r: &mut Runner<'_>) {

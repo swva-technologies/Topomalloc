@@ -1,0 +1,125 @@
+-- SPDX-License-Identifier: MIT
+import AllocCore
+
+/-!
+# The specifications, run
+
+Each specification is executable. These runs show that the theorems are about
+something: valid configurations exist, calls succeed, and the refusals named in
+the specifications occur. A run that changes its answer fails the build.
+-/
+
+namespace AllocCoreAudit.Examples
+
+open AllocCore
+
+/-- `Except` values are compared below; core gives them no `DecidableEq`. -/
+instance {ε α : Type} [DecidableEq ε] [DecidableEq α] : DecidableEq (Except ε α)
+  | .ok a, .ok b => if h : a = b then isTrue (h ▸ rfl) else isFalse fun e => h (by cases e; rfl)
+  | .error a, .error b =>
+    if h : a = b then isTrue (h ▸ rfl) else isFalse fun e => h (by cases e; rfl)
+  | .ok _, .error _ => isFalse nofun
+  | .error _, .ok _ => isFalse nofun
+
+/-- Whether a call succeeded. -/
+def isOk {ε α : Type} : Except ε α → Bool
+  | .ok _ => true
+  | .error _ => false
+
+/-! ## Block tree: one 1 MiB root of 4 KiB pages -/
+
+/-- One 1 MiB root divided no finer than 4 KiB. -/
+def region : BlockTree.Config := ⟨12, [⟨0, 20⟩]⟩
+
+/-- Takes blocks of the given orders one after another. -/
+def takes (s : BlockTree.State) : List Nat → List (Option Nat) × BlockTree.State
+  | [] => ([], s)
+  | k :: ks =>
+    match BlockTree.take s k with
+    | .ok (b, s') => let r := takes s' ks; (some b.offset :: r.1, r.2)
+    | .error _ => let r := takes s ks; (none :: r.1, r.2)
+
+#guard region.Valid
+
+-- Roots must be listed lowest first.
+#guard BlockTree.start ⟨12, [⟨4096, 12⟩, ⟨0, 12⟩]⟩ = .error .badConfig
+#guard (BlockTree.start ⟨12, [⟨0, 12⟩, ⟨4096, 12⟩]⟩).isOk
+
+/-- The empty 1 MiB region. -/
+def empty : BlockTree.State := ⟨12, [(⟨0, 20⟩, .free)]⟩
+
+#guard BlockTree.start region = .ok empty
+
+-- Three pages, then a half that still fits, then a second half that does not.
+#guard (takes empty [12, 12, 12, 19, 19]).1 = [some 0, some 4096, some 8192, some 524288, none]
+
+-- After everything is released the root is still divided; asking for all of it
+-- merges it back.
+#guard
+  let s := (takes empty [12, 19]).2
+  match BlockTree.release s ⟨0, 12⟩ with
+  | .error _ => false
+  | .ok s =>
+    match BlockTree.release s ⟨524288, 19⟩ with
+    | .error _ => false
+    | .ok s =>
+      s.free.length = 9 && (takes s [20]).1 = [some 0] &&
+        BlockTree.release s ⟨0, 12⟩ = .error .notLive
+
+-- A kernel that refuses the third call: two splits stay, nothing is live, and
+-- the failed step is named.
+#guard
+  let d := BlockTree.drive (fun n step => (n + 1, step != .split ⟨0, 18⟩)) 12 (region.stepBound 12)
+    (0 : Nat) empty
+  d.trace.length = 3 && d.kernel = 3 && d.state.live = [] && d.state.free.length = 3 &&
+    d.result = .error (.failed (.split ⟨0, 18⟩))
+
+-- Placement sorts for itself, and refuses what cannot fit.
+#guard isOk (BlockTree.place region [⟨0, 12⟩, ⟨1, 19⟩, ⟨2, 18⟩])
+#guard !isOk (BlockTree.place region [⟨0, 12⟩, ⟨1, 19⟩, ⟨2, 19⟩])
+
+-- Two adjacent 4 KiB roots are not one 8 KiB block: merging never crosses roots.
+#guard !isOk (BlockTree.place ⟨12, [⟨0, 12⟩, ⟨4096, 12⟩]⟩ [⟨0, 13⟩])
+
+/-! ## Pool -/
+
+#guard
+  match Pool.start .tagged 3 with
+  | .error _ => false
+  | .ok s =>
+    match Pool.takeMany s 5 with
+    | .error _ => false
+    | .ok (hs, s) =>
+      hs = [⟨0, 0⟩, ⟨1, 0⟩, ⟨2, 0⟩] && Pool.take s = .error .exhausted &&
+        match Pool.releaseHandle s ⟨1, 0⟩ with
+        | .error _ => false
+        | .ok s =>
+          Pool.resolve s ⟨1, 0⟩ = .error .stale && Pool.releaseHandle s ⟨1, 0⟩ = .error .stale &&
+            (Pool.take s).toOption.map (·.1) = some ⟨1, 1⟩
+
+-- The last generation retires the slot instead of wrapping.
+#guard Pool.release ⟨.tagged, [.live (2 ^ 48 - 1)]⟩ 0 = .ok ⟨.tagged, [.retired]⟩
+#guard Pool.release ⟨.plain, [.live 0]⟩ 0 = .ok ⟨.plain, [.free 0]⟩
+#guard Pool.start .plain 65537 = .error .badConfig
+
+/-! ## Region heap: the same region, one-page slabs -/
+
+/-- One-page slabs, with a budget of 300 slots of 16 bytes. -/
+def heap : Heap.Config := ⟨region, 12, fun _ => 12, fun c => if c = 1 then 300 else 0⟩
+
+/-- Makes calls one after another and collects the answers. -/
+def calls (s : Heap.State) : List Heap.Request → List Heap.Reply
+  | [] => []
+  | r :: rs => let (s', reply) := Heap.exec s r; reply :: calls s' rs
+
+#guard
+  match Heap.start heap with
+  | .error _ => false
+  | .ok s => s.slabCount 1 = 2 && calls s
+      [.alloc 16 8, .alloc 1 1, .alloc 24 16, .alloc 5000 4096, .alloc 8 8192, .usableSize 8192,
+       .free 0, .free 0, .free 3, .alloc 9 8] =
+      [.allocated ⟨0, 16⟩, .allocated ⟨8192, 8⟩, .allocated ⟨12288, 32⟩, .allocated ⟨16384, 8192⟩,
+       .refused .badAlign, .size 8, .done, .refused .notLive, .refused .notLive,
+       .allocated ⟨0, 16⟩]
+
+end AllocCoreAudit.Examples

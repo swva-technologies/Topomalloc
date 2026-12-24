@@ -5,6 +5,9 @@
 **Audience:** allocator implementers, systems engineers, runtime maintainers, database engineers, performance engineers, and formal verification engineers  
 **Scope:** A proposed general-purpose memory allocator combining per-CPU caching, topology-aware transfer layers, jemalloc-style policy arenas, Temeraire-style hugepage-aware backing, rigorous observability, a Lean-first formal model, and a required seLe4n/seL4-style microkernel integration profile.
 
+> This specification describes the Linux allocator, which is frozen (2026-12-24). The proved cores for Odo are
+> specified in [`ALLOC_CORES.md`](ALLOC_CORES.md) and `lean/AllocCore/`.
+
 ## Document control
 
 | Field | Value |

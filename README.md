@@ -10,7 +10,7 @@
   <a href="https://github.com/hatter6822/topomalloc/actions/workflows/ci.yml">
     <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/hatter6822/topomalloc/ci.yml?branch=main&label=CI" />
   </a>
-  <img alt="Version" src="https://img.shields.io/badge/version-v0.4.4-blue" />
+  <img alt="Version" src="https://img.shields.io/badge/version-v0.4.5-blue" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-1.94-dea584" />
   <img alt="Lean" src="https://img.shields.io/badge/Lean-4.28.0-10b981" />
   <img alt="License" src="https://img.shields.io/badge/license-MIT-informational" />
@@ -21,11 +21,18 @@ providers, generated size-class tables, and a Lean 4 model that tracks the Rust
 implementation. The default build is MIT-licensed and does not link GPL code;
 seLe4n integration is isolated behind explicit GPL-3.0-or-later artifacts.
 
+> **Direction (December 2026).** New work here is a set of small proved allocator
+> cores for the [Odo](https://github.com/swva-technologies/odo) virtual machine
+> monitor: a block tree, a slot pool and a region heap. Their specifications are
+> written and proved in Lean; the running cores are not written yet. See
+> [`planning/ALLOC_CORES.md`](planning/ALLOC_CORES.md). The Linux allocator described
+> below is frozen and will be retired.
+
 ## Status at a glance
 
 | Attribute | Value |
 |-----------|-------|
-| Project version | `0.4.4` |
+| Project version | `0.4.5` |
 | Rust toolchain | `1.94` stable, pinned by `rust-toolchain.toml` |
 | Lean toolchain | `v4.28.0`, pinned by `lean-toolchain` |
 | Primary platforms | x86-64 and AArch64 |
@@ -130,7 +137,8 @@ explicitly.
 | `crates/topo-control` | configuration and control namespace plumbing |
 | `crates/topo-test-support` | trace grammar, deterministic PRNG, live-model test support |
 | `include/` | public C/C++ headers and generated size-class header |
-| `lean/` | Lean model and seLe4n proof bridge |
+| `lean/AllocCore`, `lean/AllocCoreAudit` | specifications and proofs of the cores for Odo, and their audit |
+| `lean/TopoMalloc` | Lean model and seLe4n proof bridge |
 | `tests/` | cross-crate Rust/C/C++ integration tests |
 | `tools/` | size-class generator and trace replay utility |
 | `xtask/` | build, lint, codegen, test, and CI driver |
@@ -143,6 +151,7 @@ explicitly.
 - [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md) — coding, safety, profile, and generated-file conventions.
 - [`docs/DECISIONS.md`](docs/DECISIONS.md) — ratified architecture decisions and audit notes.
 - [`docs/src/`](docs/src/) — mdBook operator/contributor guide.
+- [`planning/ALLOC_CORES.md`](planning/ALLOC_CORES.md) — the proved cores for Odo: decisions, theorems, order of work.
 - [`planning/SPEC.md`](planning/SPEC.md) — full design specification.
 - [`planning/plans/README.md`](planning/plans/README.md) — implementation plan index.
 
