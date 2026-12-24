@@ -38,6 +38,7 @@ fn main() -> ExitCode {
         "build" => commands::build(&root),
         "gen" => commands::gen(&root, rest),
         "test" => commands::test(&root),
+        "image" => commands::image(&root),
         "fmt" => commands::fmt(&root, rest),
         "lint" => commands::lint(&root),
         "lean" => commands::lean(&root),
@@ -68,12 +69,13 @@ cargo xtask <command> — Cada build/CI driver (W0-4)
 
 COMMANDS
   setup [--verify]   install/verify the pinned Lean toolchain (idempotent)
-  build              build the Rust tools (+ Lean via lake, if present)
+  build              build the Rust crates and the Lean package
   gen   [--check]    run the size-class generator; --check fails on drift (G-table)
   test               run the Rust tests
+  image              replay the specification on an emulated Cortex-A76 and count instructions
   fmt   [--check]    rustfmt (--check reproduces the CI gate)
   lint               clippy -D warnings + SPDX + Lean style + markdownlint + shellcheck + deny
-  lean               build the Lean package, run `lake exe check` and the Cada audit
+  lean               build the Lean package, run `lake exe check` and the audits
   doc                build docs with -D warnings (broken-link check)
   deny               cargo-deny: licenses + advisories + bans
   ci                 the exact sequence CI runs, end to end"

@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: MIT
+//! A fixed number of slots in memory the caller supplies, with checked handles.
+//!
+//! The pool is Lean code (`Cada.Core.Pool`), compiled and linked by `build.rs`.
+//! `Cada.Refinement.Pool` proves that every call does what `Cada.Spec.Pool` says:
+//! a live slot is never handed out twice, a stale handle is always refused, and
+//! `take` refuses only when no slot is free. This crate decides nothing. It passes
+//! words to the core and gives its answers types.
+//!
+//! A pool knows slot numbers, not what is stored in a slot. The caller keeps an
+//! array beside it and uses [`Slot::index`].
+//!
+//! ```
+//! use cada_pool::Pool;
+//!
+//! struct Requests; // names this pool, so no other pool's slots fit it
+//!
+//! let mut memory = [0; 100];
+//! assert!(Pool::<Requests>::words(64, 8).is_some_and(|n| n <= memory.len()));
+//! let mut pool = Pool::<Requests>::start(&mut memory, 64, 8).unwrap();
+//!
+//! let slot = pool.take().unwrap();
+//! let handle = slot.handle(); // a number, which may leave the process
+//! assert_eq!(pool.resolve(handle), Ok(slot.index()));
+//! pool.release(slot).unwrap();
+//! assert!(pool.resolve(handle).is_err()); // stale, and stale for ever
+//! ```
+//!
+//! A slot is given back by value, so giving it back twice does not compile:
+//!
+//! ```compile_fail,E0382
+//! # use cada_pool::Pool;
+//! # let mut memory = [0; 100];
+//! # let mut pool = Pool::<()>::start(&mut memory, 64, 8).unwrap();
+//! let slot = pool.take().unwrap();
+//! let _ = pool.release(slot);
+//! let _ = pool.release(slot);
+//! ```
+//!
+//! Neither does giving it to a pool with another name:
+//!
+//! ```compile_fail,E0308
+//! # use cada_pool::Pool;
+//! # struct A;
+//! # struct B;
+//! # let (mut m, mut n) = ([0; 100], [0; 100]);
+//! # let mut a = Pool::<A>::start(&mut m, 64, 8).unwrap();
+//! # let mut b = Pool::<B>::start(&mut n, 64, 8).unwrap();
+//! let slot = a.take().unwrap();
+//! let _ = b.release(slot);
+//! ```
+
+#![no_std]
+#![deny(missing_docs)]
+
+use core::fmt;
+use core::marker::PhantomData;
+
+/// The linked core, declared by `build.rs`.
+mod linked {
+    include!(concat!(env!("OUT_DIR"), "/calls.rs"));
+}
+
+/// The status word of a call that did what was asked.
+const DONE: u64 = 0;
+
+/// The name of a slot as it may leave the process: 16 bits of index below 48
+/// bits of generation. Any number is a handle; only the pool can say whether it
+/// names a slot that is held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Handle(u64);
+
+impl Handle {
+    /// Reads a word that came from outside.
+    #[must_use]
+    pub const fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    /// The word to send.
+    #[must_use]
+    pub const fn to_raw(self) -> u64 {
+        self.0
+    }
+
+    /// The slot it names, if it names one.
+    const fn index(self) -> u16 {
+        let [low, high, ..] = self.0.to_le_bytes();
+        u16::from_le_bytes([low, high])
+    }
+}
+
+/// A slot of the pool named `T`, held by whoever has this value. It is not
+/// `Copy` or `Clone`, so it has one holder.
+///
+/// A slot that is dropped stays taken: give it back with [`Pool::release`].
+#[must_use = "a slot that is dropped stays taken"]
+pub struct Slot<T> {
+    handle: Handle,
+    pool: PhantomData<fn() -> T>,
+}
+
+impl<T> Slot<T> {
+    fn new(raw: u64) -> Self {
+        Self {
+            handle: Handle(raw),
+            pool: PhantomData,
+        }
+    }
+
+    /// Which slot, from 0.
+    #[must_use]
+    pub const fn index(&self) -> u16 {
+        self.handle.index()
+    }
+
+    /// Its name for use outside the process.
+    ///
+    /// Whoever sends this name back can end the slot's life through
+    /// [`Pool::release_handle`]. After that, [`Pool::release`] refuses the slot.
+    #[must_use]
+    pub const fn handle(&self) -> Handle {
+        self.handle
+    }
+}
+
+impl<T> fmt::Debug for Slot<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Slot").field(&self.handle).finish()
+    }
+}
+
+/// Every slot is held or retired.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Exhausted;
+
+/// The handle does not name a slot that is held now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stale;
+
+/// Why a pool did not start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartError {
+    /// A pool has 1 to 65,536 slots, and a batch is 1 slot up to all of them.
+    Shape,
+    /// The memory is smaller than this many words.
+    Memory(usize),
+}
+
+/// A pool of slots. `T` names it, so that a slot of one pool cannot be given to
+/// another; give each pool a type of its own.
+pub struct Pool<'a, T> {
+    /// What the core left behind: always a well-formed pool.
+    memory: &'a mut [u64],
+    /// Where the core writes the handles of a batch.
+    batch_at: usize,
+    name: PhantomData<fn() -> T>,
+}
+
+impl<'a, T> Pool<'a, T> {
+    /// How many words of memory a pool of `capacity` slots needs, when a call to
+    /// [`take_many`](Self::take_many) may take up to `batch` slots. `None` if there
+    /// can be no such pool.
+    #[must_use]
+    pub fn words(capacity: u32, batch: u32) -> Option<usize> {
+        // SAFETY: the call takes and returns words and touches no memory.
+        let words = unsafe { linked::cada_pool_words(capacity.into(), batch.into()) };
+        usize::try_from(words).ok().filter(|&n| n != 0)
+    }
+
+    /// Starts a pool with every slot free. What the memory held does not matter.
+    ///
+    /// A handle from a pool that used this memory before can match a slot of this
+    /// one, because generations start again from 0.
+    pub fn start(memory: &'a mut [u64], capacity: u32, batch: u32) -> Result<Self, StartError> {
+        let words = Self::words(capacity, batch).ok_or(StartError::Shape)?;
+        let memory = memory.get_mut(..words).ok_or(StartError::Memory(words))?;
+        // The last `batch` words hold a batch; `words` is more than `batch`.
+        let batch_at = usize::try_from(batch).map_or(0, |b| words.saturating_sub(b));
+        // SAFETY: `memory` is ours alone for `'a` and is exactly as long as
+        // `cada_pool_words` said, which was not 0. That is all `Storage` asks.
+        unsafe { linked::cada_pool_start(capacity.into(), batch.into(), memory.as_mut_ptr()) };
+        Ok(Self {
+            memory,
+            batch_at,
+            name: PhantomData,
+        })
+    }
+
+    /// Takes the free slot with the lowest index.
+    #[inline]
+    pub fn take(&mut self) -> Result<Slot<T>, Exhausted> {
+        // SAFETY: `memory` holds a well-formed pool: `start` made one, every call
+        // of the core leaves one (`Cada.Core.Pool.Pool.wf`), and nothing else
+        // writes to it. It is borrowed mutably for the call.
+        unsafe { linked::cada_pool_take(self.memory.as_mut_ptr()) };
+        if self.word(0) == DONE {
+            Ok(Slot::new(self.word(1)))
+        } else {
+            Err(Exhausted)
+        }
+    }
+
+    /// Takes up to `most` slots in one call, lowest first, passes each to `give`,
+    /// and returns how many there were. One call takes at most the batch limit the
+    /// pool started with. It refuses only when `most` is not 0 and none is free.
+    pub fn take_many(
+        &mut self,
+        most: u32,
+        mut give: impl FnMut(Slot<T>),
+    ) -> Result<usize, Exhausted> {
+        // SAFETY: as in `take`.
+        unsafe { linked::cada_pool_take_many(self.memory.as_mut_ptr(), most.into()) };
+        if self.word(0) != DONE {
+            return Err(Exhausted);
+        }
+        let taken = usize::try_from(self.word(1)).unwrap_or(usize::MAX);
+        let batch = self.memory.get(self.batch_at..).unwrap_or(&[]);
+        for &raw in batch.iter().take(taken) {
+            give(Slot::new(raw));
+        }
+        Ok(taken)
+    }
+
+    /// Gives a slot back. This is refused only if the slot's life already ended
+    /// through its handle.
+    #[inline]
+    pub fn release(&mut self, slot: Slot<T>) -> Result<(), Stale> {
+        self.release_handle(slot.handle)
+    }
+
+    /// The slot a handle names, if it is held under that handle now.
+    #[inline]
+    pub fn resolve(&mut self, handle: Handle) -> Result<u16, Stale> {
+        // SAFETY: as in `take`.
+        unsafe { linked::cada_pool_resolve(self.memory.as_mut_ptr(), handle.0) };
+        if self.word(0) == DONE {
+            Ok(handle.index())
+        } else {
+            Err(Stale)
+        }
+    }
+
+    /// Gives back the slot a handle names, if it is held under that handle now.
+    #[inline]
+    pub fn release_handle(&mut self, handle: Handle) -> Result<(), Stale> {
+        // SAFETY: as in `take`.
+        unsafe { linked::cada_pool_release_handle(self.memory.as_mut_ptr(), handle.0) };
+        if self.word(0) == DONE {
+            Ok(())
+        } else {
+            Err(Stale)
+        }
+    }
+
+    /// A word of the pool. Every pool has more than the two the core answers in.
+    #[inline]
+    fn word(&self, i: usize) -> u64 {
+        self.memory.get(i).copied().unwrap_or(u64::MAX)
+    }
+}
+
+impl<T> fmt::Debug for Pool<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pool")
+            .field("capacity", &self.word(2))
+            .field("batch", &self.word(3))
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+
+    #[test]
+    fn only_possible_pools_start() {
+        assert_eq!(Pool::<()>::words(0, 1), None);
+        assert_eq!(Pool::<()>::words(1, 0), None);
+        assert_eq!(Pool::<()>::words(4, 5), None);
+        assert_eq!(Pool::<()>::words(65_537, 1), None);
+        assert_eq!(Pool::<()>::words(u32::MAX, u32::MAX), None);
+        assert_eq!(Pool::<()>::words(1, 1), Some(24));
+        assert_eq!(
+            Pool::<()>::words(65_536, 65_536),
+            Some(21 + 65_536 + 1024 + 65_536)
+        );
+        let mut short = [0; 23];
+        assert_eq!(
+            Pool::<()>::start(&mut short, 1, 1).err(),
+            Some(StartError::Memory(24))
+        );
+        assert_eq!(
+            Pool::<()>::start(&mut short, 0, 1).err(),
+            Some(StartError::Shape)
+        );
+    }
+
+    #[test]
+    fn old_contents_do_not_matter_and_nothing_past_the_end_is_touched() {
+        const SPARE: u64 = 0xdead_beef;
+        let words = Pool::<()>::words(65, 3).unwrap();
+        let mut memory = std::vec![SPARE; words + 4];
+        let mut pool = Pool::<()>::start(&mut memory, 65, 3).unwrap();
+        let mut taken = std::vec::Vec::new();
+        while pool.take_many(3, |s| taken.push(s)).is_ok() {}
+        let indices: std::vec::Vec<u16> = taken.iter().map(Slot::index).collect();
+        assert_eq!(indices, (0..65).collect::<std::vec::Vec<u16>>());
+        assert!(taken.drain(..).all(|s| pool.release(s).is_ok()));
+        assert_eq!(memory[words..], [SPARE; 4]);
+    }
+
+    #[test]
+    fn a_slot_retires_instead_of_wrapping() {
+        let mut memory = [0; 30];
+        let mut pool = Pool::<()>::start(&mut memory, 2, 1).unwrap();
+        // Slot 0 as it is before its last life: free, at generation 2^48 - 1.
+        pool.memory[21] = 2 * ((1 << 48) - 1);
+        let last = pool.take().unwrap();
+        assert_eq!(last.handle().to_raw(), u64::MAX << 16);
+        let handle = last.handle();
+        pool.release(last).unwrap();
+        assert_eq!(pool.resolve(handle), Err(Stale));
+        // Only slot 1 is left.
+        let other = pool.take().unwrap();
+        assert_eq!(other.index(), 1);
+        assert_eq!(pool.take().err(), Some(Exhausted));
+        pool.release(other).unwrap();
+        assert_eq!(pool.take().map(|s| s.index()), Ok(1));
+    }
+
+    #[test]
+    fn a_handle_released_outside_ends_the_slot() {
+        let mut memory = [0; 100];
+        let mut pool = Pool::<()>::start(&mut memory, 64, 8).unwrap();
+        let slot = pool.take().unwrap();
+        pool.release_handle(slot.handle()).unwrap();
+        let next = pool.take().unwrap();
+        assert_eq!(next.index(), slot.index());
+        // The old holder cannot free the new holder's slot.
+        assert_eq!(pool.release(slot), Err(Stale));
+        assert_eq!(pool.resolve(next.handle()), Ok(0));
+        pool.release(next).unwrap();
+    }
+
+    #[test]
+    fn asking_for_none_is_not_refused() {
+        let mut memory = [0; 30];
+        let mut pool = Pool::<()>::start(&mut memory, 1, 1).unwrap();
+        let slot = pool.take().unwrap();
+        assert_eq!(pool.take_many(0, |_| ()), Ok(0));
+        assert_eq!(pool.take_many(1, |_| ()), Err(Exhausted));
+        pool.release(slot).unwrap();
+    }
+}

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "cada-image"
+description = "Test program: replays the specification against the linked cores and counts instructions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+cada-pool = { path = "../cada-pool" }
+
+[lints]
+workspace = true

@@ -19,7 +19,7 @@
 
 ## Running cores
 
-These bind the cores when they are written. See
+See
 [`planning/ALLOC_CORES.md`](../planning/ALLOC_CORES.md).
 
 - The code that runs is the Lean core. Never write it again in Rust, and never model
@@ -27,8 +27,13 @@ These bind the cores when they are written. See
 - A core allocates nothing, uses machine words, and is total on every input.
 - A Rust face is `no_std`, without `alloc` and without external crates,
   dev-dependencies included.
-- `unsafe` appears only at calls into the linked core. Every `unsafe` block carries a
+- `unsafe` appears only at calls into the linked core, and in the bare-metal part of
+  the test program `cada-image`, which is never part of a product. Every `unsafe` block carries a
   `// SAFETY:` comment.
+- A core reaches memory only through `Mem.get` and `Mem.set`, which take a proof that
+  the index is in bounds. It uses nothing of Lean's runtime.
+- Whatever a core takes from outside the model, such as the processor's count of
+  trailing zeros, it checks before using.
 - Failure is an explicit `Result`. Nothing panics on caller input.
 
 ## Generated table

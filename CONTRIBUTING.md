@@ -13,15 +13,17 @@ CI and developers run the same commands.
 ```sh
 cargo xtask setup           # install the pinned Lean toolchain
 cargo xtask ci              # the exact sequence CI runs
-cargo xtask lean            # build the Lean libraries, run `lake exe check` and the Cada audit
+cargo xtask lean            # build the Lean libraries, run `lake exe check` and the audits
 cargo xtask gen [--check]   # regenerate or verify the size-class table
 cargo xtask test
+cargo xtask image           # run the cores on an emulated Cortex-A76 and count instructions
 cargo xtask fmt --check
 cargo xtask lint
 ```
 
-`rust-toolchain.toml` and `lean-toolchain` pin exact versions. Without Lean, the Lean
-steps are skipped locally with a notice; CI always runs them.
+`rust-toolchain.toml` and `lean-toolchain` pin exact versions. The crates do
+not build without Lean. Without `qemu-system-aarch64` the emulated run is skipped with a
+notice; CI always runs it.
 
 ## Pull requests
 

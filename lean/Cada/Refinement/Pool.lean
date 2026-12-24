@@ -1,0 +1,617 @@
+-- SPDX-License-Identifier: MIT
+import Cada.Core.PoolStart
+import Cada.Spec.Pool
+import Cada.Theorems.Pool
+
+/-!
+# Slot pool: the core meets its specification
+
+`state` reads a pool's words as the specification's state. Each theorem here says
+that running a compiled call and then reading the result is the same as reading
+first and then taking the specification's step: `take_eq`, `takeMany_eq`,
+`resolve_eq`, `releaseHandle_eq` and `start_eq`. `run_eq` carries
+that through any sequence of calls, so every theorem about the specification's
+runs holds for the memory the compiled code leaves behind.
+-/
+
+namespace Cada.Core.Pool
+
+open Cada.Pool (Slot Handle Refusal Reply Request State)
+
+noncomputable section
+
+/-! ## Reading the memory -/
+
+/-- The slot a word stands for. -/
+def slotOf (w : UInt64) : Slot :=
+  if w.toNat % 2 = 1 then .live (w.toNat / 2)
+  else if w.toNat < 2 ^ 49 then .free (w.toNat / 2) else .retired
+
+/-- The specification's state that the memory stands for. -/
+def stateOf (m : Mem) : State :=
+  ⟨.tagged, (List.range (cap m)).map fun i => slotOf (m.read (21 + i))⟩
+
+/-- The specification's state that a pool stands for. -/
+def Pool.state (p : Pool) : State := stateOf p.mem
+
+/-- The status of the last call. -/
+def Pool.lastStatus (p : Pool) : Nat := (p.mem.read 0).toNat
+
+/-- The answer of the last call. -/
+def Pool.lastAnswer (p : Pool) : Nat := (p.mem.read 1).toNat
+
+/-- The handles of the last batch. -/
+def Pool.lastBatch (p : Pool) : List Handle :=
+  (List.range p.lastAnswer).map fun t => .decode (p.mem.read (batchAt p.mem + t)).toNat
+
+/-- The batch limit, fixed at start. -/
+def Pool.limit (p : Pool) : Nat := batch p.mem
+
+theorem getElem?_stateOf (m : Mem) (i : Nat) : (stateOf m).slots[i]? =
+    if i < cap m then some (slotOf (m.read (21 + i))) else none := by
+  simp only [stateOf, List.getElem?_map]
+  by_cases h : i < cap m
+  · simp [h]
+  · simp [h]
+
+theorem isFree_slotOf (w : UInt64) : (slotOf w).isFree = freeWord w := by
+  unfold slotOf freeWord
+  by_cases h1 : w.toNat % 2 = 1
+  · rw [if_pos h1]; simp [Slot.isFree]; omega
+  · by_cases h2 : w.toNat < 2 ^ 49
+    · rw [if_neg h1, if_pos h2]
+      rw [decide_eq_true ⟨by omega, h2⟩]; rfl
+    · rw [if_neg h1, if_neg h2]
+      rw [decide_eq_false (fun h => h2 h.2)]; rfl
+
+/-- Memories that agree on the capacity and the slots stand for the same state. -/
+theorem stateOf_congr {m m' : Mem} (hc : cap m' = cap m)
+    (hs : ∀ i < cap m, m'.read (21 + i) = m.read (21 + i)) : stateOf m' = stateOf m := by
+  unfold stateOf
+  rw [hc]
+  congr 1
+  exact List.map_congr_left fun i hi => by rw [hs i (List.mem_range.mp hi)]
+
+/-- Memories that differ in one slot stand for states that differ in that slot. -/
+theorem stateOf_set {m m' : Mem} {i : Nat} {w : UInt64} (hc : cap m' = cap m)
+    (hs : ∀ j < cap m, m'.read (21 + j) = if j = i then w else m.read (21 + j)) :
+    stateOf m' = { stateOf m with slots := (stateOf m).slots.set i (slotOf w) } := by
+  have e : (stateOf m').slots = (stateOf m).slots.set i (slotOf w) := by
+    apply List.ext_getElem?
+    intro j
+    rw [getElem?_stateOf, hc, List.getElem?_set, getElem?_stateOf]
+    have hl : (stateOf m).slots.length = cap m := by simp [stateOf]
+    rw [hl]
+    by_cases hj : j < cap m
+    · rw [if_pos hj, hs j hj, if_pos hj]
+      by_cases e : j = i
+      · subst e; simp [hj]
+      · rw [if_neg e, if_neg (Ne.symm e)]
+    · by_cases e : i = j
+      · subst e; simp [hj]
+      · simp [hj, e]
+  rw [← e]; rfl
+
+@[simp] theorem state_status (p : Pool) (v : UInt64) : (p.status v).state = p.state := by
+  have r : ∀ x, 2 ≤ x → (p.status v).mem.read x = p.mem.read x := by
+    intro x hx; simp only [Pool.status, Mem.read_set, UInt64.reduceToNat]; rw [if_neg (by omega)]
+  exact stateOf_congr (by unfold cap; rw [r 2 (by omega)]) fun i _ => r _ (by omega)
+
+@[simp] theorem state_answer (p : Pool) (v : UInt64) : (p.answer v).state = p.state := by
+  have r : ∀ x, 2 ≤ x → (p.answer v).mem.read x = p.mem.read x := by
+    intro x hx; simp only [Pool.answer, Mem.read_set, UInt64.reduceToNat]; rw [if_neg (by omega)]
+  exact stateOf_congr (by unfold cap; rw [r 2 (by omega)]) fun i _ => r _ (by omega)
+
+theorem read_status (p : Pool) (v : UInt64) (x : Nat) :
+    (p.status v).mem.read x = if x = 0 then v else p.mem.read x := by
+  simp only [Pool.status, Mem.read_set, UInt64.reduceToNat]
+
+theorem read_answer (p : Pool) (v : UInt64) (x : Nat) :
+    (p.answer v).mem.read x = if x = 1 then v else p.mem.read x := by
+  simp only [Pool.answer, Mem.read_set, UInt64.reduceToNat]
+
+@[simp] theorem lastStatus_status (p : Pool) (v : UInt64) :
+    (p.status v).lastStatus = v.toNat := by simp [Pool.lastStatus, read_status]
+
+@[simp] theorem lastAnswer_status (p : Pool) (v : UInt64) :
+    (p.status v).lastAnswer = p.lastAnswer := by simp [Pool.lastAnswer, read_status]
+
+@[simp] theorem lastAnswer_answer (p : Pool) (v : UInt64) :
+    (p.answer v).lastAnswer = v.toNat := by simp [Pool.lastAnswer, read_answer]
+
+@[simp] theorem limit_status (p : Pool) (v : UInt64) : (p.status v).limit = p.limit := by
+  simp [Pool.limit, batch, read_status]
+
+@[simp] theorem limit_answer (p : Pool) (v : UInt64) : (p.answer v).limit = p.limit := by
+  simp [Pool.limit, batch, read_answer]
+
+@[simp] theorem lastBatch_status (p : Pool) (v : UInt64) :
+    (p.status v).lastBatch = p.lastBatch := by
+  have e : batchAt (p.status v).mem = batchAt p.mem := by simp [batchAt, cap, read_status]
+  unfold Pool.lastBatch
+  rw [lastAnswer_status, e]
+  refine List.map_congr_left fun t _ => ?_
+  rw [read_status, if_neg (by unfold batchAt; omega)]
+
+/-! ## Taking -/
+
+/-- The top word is 0 exactly when the specification finds no free slot. -/
+theorem top_zero_iff (p : Pool) :
+    p.mem.read 4 = 0 ↔ p.state.slots.findIdx? Slot.isFree = none := by
+  rw [p.wf.index.empty_iff, List.findIdx?_eq_none_iff]
+  constructor
+  · intro h x hx
+    simp only [Pool.state, stateOf, List.mem_map, List.mem_range] at hx
+    obtain ⟨i, hi, rfl⟩ := hx
+    rw [isFree_slotOf]; exact h i hi
+  · intro h i hi
+    rw [← isFree_slotOf]
+    exact h _ (by simp only [Pool.state, stateOf, List.mem_map, List.mem_range]; exact ⟨i, hi, rfl⟩)
+
+theorem decode_handle {w i : Nat} (hi : i < 65536) : Handle.decode (w * 65536 + i) = ⟨i, w⟩ := by
+  unfold Handle.decode Cada.Pool.maxCapacity
+  congr 1 <;> omega
+
+/-- One slot taken by the core is the slot the specification takes. -/
+theorem take_of_issued {m m' : Mem} {i dst : Nat} (h : Issued m m' i dst)
+    (hle : cap m ≤ 65536) (hd : dst ≠ 2) :
+    Cada.Pool.take (stateOf m) = .ok (.decode (m'.read dst).toNat, stateOf m') := by
+  obtain ⟨hi, hf, hlow⟩ := h.lowest
+  have hc : cap m' = cap m := by unfold cap; rw [h.frame 2 hd.symm (.inl (by omega))]
+  have hfw : (m.read (21 + i)).toNat % 2 = 0 ∧ (m.read (21 + i)).toNat < 2 ^ 49 := by
+    simpa [freeWord] using hf
+  have hl : (stateOf m).slots.length = cap m := by simp [stateOf]
+  have hfind : (stateOf m).slots.findIdx? Slot.isFree = some i := by
+    rw [List.findIdx?_eq_some_iff_getElem]
+    refine ⟨by omega, ?_, fun j hj => ?_⟩
+    · have := getElem?_stateOf m i
+      rw [if_pos hi, List.getElem?_eq_getElem (by omega)] at this
+      rw [Option.some.inj this, isFree_slotOf]; exact hf
+    · have := getElem?_stateOf m j
+      rw [if_pos (by omega), List.getElem?_eq_getElem (by omega)] at this
+      rw [Option.some.inj this, isFree_slotOf, hlow j hj]; simp
+  have hslot : (stateOf m).slots[i]? = some (.free ((m.read (21 + i)).toNat / 2)) := by
+    rw [getElem?_stateOf, if_pos hi]
+    unfold slotOf; rw [if_neg (by omega), if_pos hfw.2]
+  have hnew : slotOf (m.read (21 + i) + 1) = .live ((m.read (21 + i)).toNat / 2) := by
+    have e : (m.read (21 + i) + 1).toNat = (m.read (21 + i)).toNat + 1 := by
+      rw [UInt64.toNat_add]; simp; omega
+    unfold slotOf; rw [e, if_pos (by omega)]
+    congr 1; omega
+  unfold Cada.Pool.take
+  rw [hfind]
+  simp only [hslot]
+  rw [stateOf_set hc h.slots, hnew, h.handle, decode_handle (by omega)]
+
+/-- What `take` answers. -/
+def Pool.takeReply (p : Pool) : Reply :=
+  if p.lastStatus = 0 then .taken [.decode p.lastAnswer] else .refused .exhausted
+
+theorem take_eq (p : Pool) :
+    Cada.Pool.exec p.state .take = ((take p).state, (take p).takeReply) := by
+  by_cases h0 : p.mem.read 4 = 0
+  · have e : take p = p.status 1 := by
+      unfold take; rw [dif_neg (by simpa using h0)]
+    have ht : Cada.Pool.take p.state = .error .exhausted := by
+      unfold Cada.Pool.take; rw [(top_zero_iff p).mp h0]
+    rw [e]
+    simp [Cada.Pool.exec, ht, Pool.takeReply]
+  · have hd : (1 : UInt64).toNat < p.mem.size := by
+      have := p.wf.index.size_gt; simp; omega
+    have s := issue_spec p.wf h0 1 hd (.inl rfl)
+    have e : take p = Pool.status ⟨issue p.mem p.wf h0 1 hd, s.wf⟩ 0 := by
+      unfold take; rw [dif_pos (by simpa using h0)]
+    have ht := take_of_issued s p.wf.index.le (by decide)
+    have ht' : Cada.Pool.take p.state = _ := ht
+    rw [e]
+    simp [Cada.Pool.exec, ht', Pool.takeReply, Pool.lastAnswer, read_status]
+    rfl
+
+/-- What the batch loop leaves behind, against the specification's own loop. -/
+theorem issueMany_spec (p : Pool) (base n t : UInt64) (hb : base.toNat = batchAt p.mem)
+    (hn : n.toNat ≤ batch p.mem) (ht : t.toNat ≤ n.toNat) :
+    let r := Cada.Pool.takeUpTo p.state (n.toNat - t.toNat)
+    let q := issueMany p base n t hb hn
+    q.state = r.2 ∧ q.lastAnswer = t.toNat + r.1.length ∧
+      (∀ j (h : j < r.1.length),
+        Handle.decode (q.mem.read (batchAt p.mem + t.toNat + j)).toNat = r.1[j]) ∧
+      (∀ x, batchAt p.mem ≤ x → x < batchAt p.mem + t.toNat → q.mem.read x = p.mem.read x) ∧
+      batchAt q.mem = batchAt p.mem ∧ q.limit = p.limit := by
+  induction p, t, hb, hn using issueMany.induct (base := base) (n := n) with
+  | case1 p t hb hn h1 h2 h2' h1' hle hw hbl ea hd s hq1 hq2 ih =>
+    have e1 : (t + 1).toNat = t.toNat + 1 := by
+      have := n.toNat_lt; rw [UInt64.toNat_add]; simp; omega
+    have step := take_of_issued s hle (by unfold batchAt at hb; omega)
+    have step' : Cada.Pool.take p.state = _ := step
+    have eu : issueMany p base n t hb hn =
+        issueMany ⟨issue p.mem p.wf h2' (base + t) hd, s.wf⟩ base n (t + 1)
+          (by rw [hq1]; exact hb) (by rw [hq2]; exact hn) := by
+      rw [issueMany, dif_pos h1, dif_pos h2]
+    obtain ⟨i1, i2, i3, i4, i5, i6⟩ := ih (by omega)
+    rw [show n.toNat - t.toNat = (n.toNat - (t + 1).toNat) + 1 by omega, eu]
+    simp only [Cada.Pool.takeUpTo, step']
+    simp only [Pool.state] at i1 i2 i3 ⊢
+    rw [hq1] at i3 i4 i5
+    refine ⟨i1, by rw [i2, e1, List.length_cons]; omega, ?_, ?_, i5, ?_⟩
+    · intro j hj
+      cases j with
+      | zero =>
+        have := i4 (batchAt p.mem + t.toNat) (by omega) (by omega)
+        simp only [Nat.add_zero, List.getElem_cons_zero]
+        rw [this, show batchAt p.mem + t.toNat = (base + t).toNat by omega]
+      | succ j =>
+        have := i3 j (by simpa using hj)
+        simp only [List.getElem_cons_succ]
+        rw [← this, e1, show batchAt p.mem + t.toNat + (j + 1) =
+          batchAt p.mem + (t.toNat + 1) + j by omega]
+    · intro x hx1 hx2
+      rw [i4 x hx1 (by omega)]
+      exact s.frame x (by omega) (.inr hx1)
+    · rw [i6]; exact hq2
+  | case2 p t hb hn h1 h2 =>
+    have h0 : p.mem.read 4 = 0 := by simpa using h2
+    have e : issueMany p base n t hb hn = p.answer t := by
+      rw [issueMany, dif_pos h1, dif_neg h2]
+    have ht' : Cada.Pool.take p.state = .error .exhausted := by
+      unfold Cada.Pool.take; rw [(top_zero_iff p).mp h0]
+    have eu : Cada.Pool.takeUpTo p.state (n.toNat - t.toNat) = ([], p.state) := by
+      cases n.toNat - t.toNat with
+      | zero => rfl
+      | succ k => simp [Cada.Pool.takeUpTo, ht']
+    rw [e, eu]
+    refine ⟨by simp, by simp, fun j h => by simp at h, fun x hx _ => ?_, ?_, by simp⟩
+    · rw [read_answer, if_neg (by unfold batchAt at hx; omega)]
+    · simp [batchAt, cap, read_answer]
+  | case3 p t hb hn h1 =>
+    have h1' : ¬ t.toNat < n.toNat := h1
+    have e : issueMany p base n t hb hn = p.answer t := by rw [issueMany, dif_neg h1]
+    rw [e, show n.toNat - t.toNat = 0 by omega]
+    refine ⟨by simp [Cada.Pool.takeUpTo], by simp [Cada.Pool.takeUpTo],
+      fun j h => by simp [Cada.Pool.takeUpTo] at h, fun x hx _ => ?_, ?_, by simp⟩
+    · rw [read_answer, if_neg (by unfold batchAt at hx; omega)]
+    · simp [batchAt, cap, read_answer]
+
+/-- What `takeMany` answers. -/
+def Pool.takeManyReply (p : Pool) : Reply :=
+  if p.lastStatus = 0 then .taken p.lastBatch else .refused .exhausted
+
+theorem freeCount_zero_iff (p : Pool) : p.state.freeCount = 0 ↔ p.mem.read 4 = 0 := by
+  rw [top_zero_iff, List.findIdx?_eq_none_iff, State.freeCount, List.countP_eq_zero]
+  simp
+
+/-- Asking for `n` slots takes what the specification takes when asked for `n`,
+or for the batch limit if that is less. -/
+theorem takeMany_eq (p : Pool) (n : UInt64) :
+    Cada.Pool.exec p.state (.takeMany (min n.toNat p.limit)) =
+      ((takeMany p n).state, (takeMany p n).takeManyReply) := by
+  have hbp := p.wf.batch_pos
+  have eb : p.mem.get 3 (by have := p.wf.index.size_gt; simp; omega) = p.mem.read 3 := by simp
+  have hk : (if n < p.mem.read 3 then n else p.mem.read 3).toNat = min n.toNat p.limit := by
+    show _ = min n.toNat (p.mem.read 3).toNat
+    split
+    next h => have h' : n.toNat < (p.mem.read 3).toNat := h; omega
+    next h => have h' : ¬ n.toNat < (p.mem.read 3).toNat := h; omega
+  have hk0 : (if n < p.mem.read 3 then n else p.mem.read 3) ≠ 0 ↔ 0 < min n.toNat p.limit := by
+    rw [← hk, ne_eq, ← UInt64.toNat_inj]; simp; omega
+  by_cases hr : 0 < min n.toNat p.limit ∧ p.mem.read 4 = 0
+  · have e : takeMany p n = p.status 1 := by
+      unfold takeMany
+      simp only [Mem.get_eq, UInt64.reduceToNat]
+      rw [if_pos ⟨hk0.mpr hr.1, hr.2⟩]
+    have hm : Cada.Pool.takeMany p.state (min n.toNat p.limit) = .error .exhausted := by
+      unfold Cada.Pool.takeMany
+      rw [if_pos ⟨hr.1, (freeCount_zero_iff p).mpr hr.2⟩]
+    rw [e]
+    simp only [Cada.Pool.exec, hm]
+    simp [Pool.takeManyReply]
+  · have hm : Cada.Pool.takeMany p.state (min n.toNat p.limit) =
+        .ok (Cada.Pool.takeUpTo p.state (min n.toNat p.limit)) := by
+      unfold Cada.Pool.takeMany
+      rw [if_neg (by rw [freeCount_zero_iff]; exact hr)]
+    have hbase : (batchBase (p.mem.read 2)).toNat = batchAt p.mem :=
+      toNat_batchBase p.wf.index.le
+    have hlim : (if n < p.mem.read 3 then n else p.mem.read 3).toNat ≤ batch p.mem := by
+      rw [hk]; exact Nat.min_le_right _ _
+    have e : takeMany p n = (issueMany p (batchBase (p.mem.read 2))
+        (if n < p.mem.read 3 then n else p.mem.read 3) 0 hbase hlim).status 0 := by
+      unfold takeMany
+      simp only [Mem.get_eq, UInt64.reduceToNat]
+      rw [if_neg (by rw [hk0]; exact hr)]
+    obtain ⟨i1, i2, i3, -, i5, -⟩ := issueMany_spec p _ _ 0 hbase hlim (by simp)
+    simp only [UInt64.toNat_zero, Nat.sub_zero, Nat.zero_add, Nat.add_zero, hk] at i1 i2 i3
+    rw [e]
+    simp only [Cada.Pool.exec, hm]
+    simp only [state_status, i1, Pool.takeManyReply, lastStatus_status, lastBatch_status,
+      UInt64.toNat_zero, if_true]
+    congr 2
+    apply List.ext_getElem
+    · simp [Pool.lastBatch, i2]
+    · intro j h1 h2
+      simp only [Pool.lastBatch, List.getElem_map, List.getElem_range, i5]
+      exact (i3 j h1).symm
+
+/-! ## Giving back -/
+
+theorem slotOf_live {w : UInt64} {g : Nat} : slotOf w = .live g ↔ w.toNat = 2 * g + 1 := by
+  unfold slotOf
+  constructor
+  · intro h
+    split at h
+    · have := Slot.live.inj h; omega
+    · split at h <;> cases h
+  · intro h; rw [if_pos (by omega)]; congr 1; omega
+
+theorem release_of_returned {m m' : Mem} {i : Nat} (h : Returned m m' i) (hw : Wf m)
+    (hi : i < cap m) (hl : (m.read (21 + i)).toNat % 2 = 1) :
+    Cada.Pool.release (stateOf m) i = .ok (stateOf m') := by
+  have hc : cap m' = cap m := by unfold cap; rw [h.frame 2 (.inl (by omega))]
+  have hs := hw.slot i hi
+  have hslot : (stateOf m).slots[i]? = some (.live ((m.read (21 + i)).toNat / 2)) := by
+    rw [getElem?_stateOf, if_pos hi]
+    exact congrArg some (slotOf_live.mpr (by omega))
+  have hnew : slotOf (m.read (21 + i) + 1) =
+      Cada.Pool.Kind.tagged.next ((m.read (21 + i)).toNat / 2) := by
+    have e : (m.read (21 + i) + 1).toNat = (m.read (21 + i)).toNat + 1 := by
+      rw [UInt64.toNat_add]; simp; omega
+    unfold slotOf Cada.Pool.Kind.next Cada.Pool.generations
+    rw [e, if_neg (by omega)]
+    by_cases h9 : (m.read (21 + i)).toNat + 1 < 2 ^ 49
+    · rw [if_pos h9, if_pos (by omega)]; congr 1; omega
+    · rw [if_neg h9, if_neg (by omega)]
+  unfold Cada.Pool.release
+  rw [hslot]
+  simp only
+  rw [stateOf_set hc h.slots, hnew]; rfl
+
+/-! ## Handles -/
+
+/-- A handle is current exactly when its slot's word says so. -/
+theorem current_iff (p : Pool) (h : UInt64) :
+    p.state.slots[(Handle.decode h.toNat).index]? = some (.live (Handle.decode h.toNat).generation)
+      ↔ h.toNat % 65536 < cap p.mem ∧ p.mem.read (21 + h.toNat % 65536) = heldWord h := by
+  rw [show p.state.slots[(Handle.decode h.toNat).index]? = _ from getElem?_stateOf _ _]
+  show (if h.toNat % 65536 < cap p.mem then _ else _) = some (Slot.live (h.toNat / 65536)) ↔ _
+  by_cases hi : h.toNat % 65536 < cap p.mem
+  · rw [if_pos hi, Option.some.injEq, ← UInt64.toNat_inj, toNat_heldWord]
+    show slotOf (p.mem.read (21 + h.toNat % 65536)) = _ ↔ _
+    rw [slotOf_live]; omega
+  · rw [if_neg hi]; simp [hi]
+
+/-- What `resolve` answers. -/
+def Pool.resolveReply (p : Pool) : Reply :=
+  if p.lastStatus = 0 then .slot p.lastAnswer else .refused .stale
+
+theorem resolve_spec_eq (p : Pool) (h : UInt64) : Cada.Pool.resolve p.state (.decode h.toNat) =
+    if h.toNat % 65536 < cap p.mem ∧ p.mem.read (21 + h.toNat % 65536) = heldWord h
+    then .ok (h.toNat % 65536) else .error .stale := by
+  unfold Cada.Pool.resolve
+  rw [show p.state.kind = .tagged from rfl]
+  simp only
+  by_cases c : h.toNat % 65536 < cap p.mem ∧ p.mem.read (21 + h.toNat % 65536) = heldWord h
+  · rw [if_pos ((current_iff p h).mpr c), if_pos c]; rfl
+  · rw [if_neg (fun x => c ((current_iff p h).mp x)), if_neg c]
+
+theorem resolve_eq (p : Pool) (h : UInt64) :
+    Cada.Pool.exec p.state (.resolve (.decode h.toNat)) =
+      ((resolve p h).state, (resolve p h).resolveReply) := by
+  have e16 := toNat_low16 h
+  have hc : ∀ h', (h &&& 0xffff < p.mem.get 2 h' ↔ h.toNat % 65536 < cap p.mem) := by
+    intro h'; rw [UInt64.lt_iff_toNat_lt, e16]; simp [cap]
+  simp only [Cada.Pool.exec, resolve_spec_eq]
+  by_cases hi : h.toNat % 65536 < cap p.mem
+  · obtain ⟨ea, hin⟩ := p.wf.slot_addr (i := h &&& 0xffff) (by omega)
+    by_cases hw : p.mem.read (21 + h.toNat % 65536) = heldWord h
+    · have e : resolve p h = (p.answer (h &&& 0xffff)).status 0 := by
+        unfold resolve
+        simp only
+        rw [dif_pos ((hc _).mpr hi), if_pos (by rw [Mem.get_eq, ea, e16]; exact hw)]
+      rw [e, if_pos ⟨hi, hw⟩]
+      simp [Pool.resolveReply, e16]
+    · have e : resolve p h = p.status 2 := by
+        unfold resolve
+        simp only
+        rw [dif_pos ((hc _).mpr hi), if_neg (by rw [Mem.get_eq, ea, e16]; exact hw)]
+      rw [e, if_neg (fun x => hw x.2)]
+      simp [Pool.resolveReply]
+  · have e : resolve p h = p.status 2 := by
+      unfold resolve
+      simp only
+      rw [dif_neg (by rw [hc]; exact hi)]
+    rw [e, if_neg (fun x => hi x.1)]
+    simp [Pool.resolveReply]
+
+/-- What `releaseHandle` answers. -/
+def Pool.releaseHandleReply (p : Pool) : Reply :=
+  if p.lastStatus = 0 then .done else .refused .stale
+
+theorem releaseHandle_eq (p : Pool) (h : UInt64) :
+    Cada.Pool.exec p.state (.releaseHandle (.decode h.toNat)) =
+      ((releaseHandle p h).state, (releaseHandle p h).releaseHandleReply) := by
+  have e16 := toNat_low16 h
+  have hc : ∀ h', (h &&& 0xffff < p.mem.get 2 h' ↔ h.toNat % 65536 < cap p.mem) := by
+    intro h'; rw [UInt64.lt_iff_toNat_lt, e16]; simp [cap]
+  simp only [Cada.Pool.exec, Cada.Pool.releaseHandle, resolve_spec_eq]
+  by_cases hi : h.toNat % 65536 < cap p.mem
+  · obtain ⟨ea, hin⟩ := p.wf.slot_addr (i := h &&& 0xffff) (by omega)
+    by_cases hw : p.mem.read (21 + h.toNat % 65536) = heldWord h
+    · have hl : (p.mem.read (21 + (h &&& 0xffff).toNat)).toNat % 2 = 1 := by
+        rw [e16, hw, toNat_heldWord]; omega
+      have s := giveBack_spec p.wf (h &&& 0xffff) (by omega) hl
+      have e : releaseHandle p h =
+          Pool.status ⟨giveBack p.mem p.wf (h &&& 0xffff) (by omega), s.wf⟩ 0 := by
+        unfold releaseHandle
+        simp only
+        rw [dif_pos ((hc _).mpr hi), dif_pos (by rw [Mem.get_eq, ea, e16]; exact hw)]
+      have hr : ∀ k, k = (h &&& 0xffff).toNat → Cada.Pool.release p.state k =
+          .ok (stateOf (giveBack p.mem p.wf (h &&& 0xffff) (by omega))) := by
+        rintro _ rfl; exact release_of_returned s p.wf (by omega) hl
+      rw [e, if_pos ⟨hi, hw⟩]
+      simp only [hr _ e16.symm]
+      simp [Pool.releaseHandleReply]; rfl
+    · have e : releaseHandle p h = p.status 2 := by
+        unfold releaseHandle
+        simp only
+        rw [dif_pos ((hc _).mpr hi), dif_neg (by rw [Mem.get_eq, ea, e16]; exact hw)]
+      rw [e, if_neg (fun x => hw x.2)]
+      simp [Pool.releaseHandleReply]
+  · have e : releaseHandle p h = p.status 2 := by
+      unfold releaseHandle
+      simp only
+      rw [dif_neg (by rw [hc]; exact hi)]
+    rw [e, if_neg (fun x => hi x.1)]
+    simp [Pool.releaseHandleReply]
+
+/-! ## Starting, and any sequence of calls -/
+
+/-- `poolWords` answers 0 for exactly the pools that cannot be. -/
+theorem poolWords_valid (c b : UInt64) :
+    poolWords c b ≠ 0 ↔ (0 < c.toNat ∧ c.toNat ≤ 2 ^ 16) ∧ 0 < b.toNat ∧ b.toNat ≤ c.toNat := by
+  rw [poolWords_ne_zero]; omega
+
+/-- A started pool is the specification's, whatever the memory held. -/
+theorem start_eq (c b : UInt64) (s : Storage c b) :
+    Cada.Pool.start .tagged c.toNat = .ok (start c b s).state ∧ (start c b s).limit = b.toNat := by
+  obtain ⟨h1, h2, h3⟩ := poolWords_ne_zero.mp s.valid
+  have st := startMem_spec s
+  refine ⟨?_, st.batch⟩
+  unfold Cada.Pool.start
+  rw [if_pos ⟨by omega, h1⟩]
+  congr 1
+  show _ = stateOf (startMem c b s)
+  unfold stateOf
+  rw [st.cap]
+  congr 1
+  symm
+  rw [List.eq_replicate_iff]
+  refine ⟨by simp, fun x hx => ?_⟩
+  obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hx
+  rw [st.slots i (List.mem_range.mp hi)]; rfl
+
+/-- One call of the compiled interface, with the arguments it takes. -/
+inductive Call where
+  /-- `cada_pool_take`. -/
+  | take
+  /-- `cada_pool_take_many`. -/
+  | takeMany (n : UInt64)
+  /-- `cada_pool_resolve`. -/
+  | resolve (h : UInt64)
+  /-- `cada_pool_release_handle`. -/
+  | releaseHandle (h : UInt64)
+
+/-- What a call does to the pool. -/
+def Call.run (p : Pool) : Call → Pool
+  | .take => Pool.take p
+  | .takeMany n => Pool.takeMany p n
+  | .resolve h => Pool.resolve p h
+  | .releaseHandle h => Pool.releaseHandle p h
+
+/-- What a call answers, read from the pool it leaves. -/
+def Call.reply (p : Pool) : Call → Reply
+  | .take => p.takeReply
+  | .takeMany _ => p.takeManyReply
+  | .resolve _ => p.resolveReply
+  | .releaseHandle _ => p.releaseHandleReply
+
+/-- The specification's request for a call, in a pool with this batch limit. -/
+def Call.request (limit : Nat) : Call → Request
+  | .take => .take
+  | .takeMany n => .takeMany (min n.toNat limit)
+  | .resolve h => .resolve (.decode h.toNat)
+  | .releaseHandle h => .releaseHandle (.decode h.toNat)
+
+/-- Every call does what the specification says and answers what it answers. -/
+theorem call_eq (p : Pool) (c : Call) :
+    Cada.Pool.exec p.state (c.request p.limit) = ((c.run p).state, c.reply (c.run p)) := by
+  cases c with
+  | take => exact take_eq p
+  | takeMany n => exact takeMany_eq p n
+  | resolve h => exact resolve_eq p h
+  | releaseHandle h => exact releaseHandle_eq p h
+
+/-- No call changes the batch limit. -/
+theorem limit_run (p : Pool) (c : Call) : (c.run p).limit = p.limit := by
+  have gb : ∀ (i : UInt64) (hi : i.toNat < cap p.mem) (hw : Wf (giveBack p.mem p.wf i hi)),
+      (p.mem.read (21 + i.toNat)).toNat % 2 = 1 →
+      (⟨giveBack p.mem p.wf i hi, hw⟩ : Pool).limit = p.limit := by
+    intro i hi hw hl
+    simp only [Pool.limit, batch, (giveBack_spec p.wf i hi hl).frame 3 (.inl (by omega))]
+  cases c with
+  | take =>
+    show (take p).limit = _
+    unfold take
+    split
+    next h =>
+      have h0 : p.mem.read 4 ≠ 0 := by simpa using h
+      have hd : (1 : UInt64).toNat < p.mem.size := by
+        have := p.wf.index.size_gt; simp; omega
+      have := (issue_spec p.wf h0 1 hd (.inl rfl)).frame 3 (by simp) (.inl (by omega))
+      rw [limit_status]
+      simp only [Pool.limit, batch, this]
+    next => simp
+  | takeMany n =>
+    show (takeMany p n).limit = _
+    unfold takeMany
+    simp only
+    split <;> split
+    · simp
+    · rw [limit_status]
+      exact (issueMany_spec p _ _ 0 _ _ (by simp)).2.2.2.2.2
+    · simp
+    · rw [limit_status]
+      exact (issueMany_spec p _ _ 0 _ _ (by simp)).2.2.2.2.2
+  | resolve h =>
+    show (resolve p h).limit = _
+    unfold resolve
+    simp only
+    split
+    · split <;> simp
+    · simp
+  | releaseHandle h =>
+    show (releaseHandle p h).limit = _
+    unfold releaseHandle
+    simp only
+    split
+    next h1 =>
+      split
+      next h2 =>
+        have hi : (h &&& 0xffff).toNat < cap p.mem := by
+          simpa [cap, UInt64.lt_iff_toNat_lt] using h1
+        rw [limit_status]
+        refine gb _ _ _ ?_
+        rw [Mem.get_eq, (p.wf.slot_addr hi).1] at h2
+        rw [h2, toNat_heldWord]; omega
+      next => simp
+    next => simp
+
+/-- **The refinement.** After any sequence of calls, the memory stands for the
+state the specification reaches by the same requests. -/
+theorem run_eq (cs : List Call) : ∀ p : Pool,
+    (cs.foldl Call.run p).state = Cada.Pool.run p.state (cs.map (Call.request p.limit)) := by
+  induction cs with
+  | nil => intro p; rfl
+  | cons c cs ih =>
+    intro p
+    simp only [List.foldl_cons, List.map_cons, ih, limit_run, Cada.Pool.run, call_eq]
+
+/-- The specification's theorems hold for the compiled pool. Once the slot a
+handle names is given back, the compiled code refuses that handle for ever,
+whatever calls follow. -/
+theorem released_handle_stale (p : Pool) (h : UInt64) (hh : p.state.Holds (.decode h.toNat))
+    (cs : List Call) :
+    (resolve (cs.foldl Call.run (releaseHandle p h)) h).resolveReply = .refused .stale := by
+  have hr : Cada.Pool.resolve p.state (.decode h.toNat) = .ok (Handle.decode h.toNat).index := by
+    unfold Cada.Pool.resolve
+    rw [show p.state.kind = .tagged from rfl]
+    exact if_pos hh
+  obtain ⟨s', hs⟩ := (Cada.Pool.release_accepts_iff p.state _).mpr ⟨_, hh⟩
+  have h1 := releaseHandle_eq p h
+  simp only [Cada.Pool.exec, Cada.Pool.releaseHandle, hr, hs, Prod.mk.injEq] at h1
+  have h2 := Cada.Pool.stale_refused rfl hh hs (cs.map (Call.request (releaseHandle p h).limit))
+  have h3 := resolve_eq (cs.foldl Call.run (releaseHandle p h)) h
+  rw [run_eq, ← h1.1] at h3
+  simp only [Cada.Pool.exec, h2.1, Prod.mk.injEq] at h3
+  exact h3.2.symm
+
+end
+
+end Cada.Core.Pool

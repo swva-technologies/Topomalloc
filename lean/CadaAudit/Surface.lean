@@ -202,6 +202,47 @@ example {req : Request} {r : Refusal} (h : (exec s req).2 = .refused r) : (exec 
 
 end Pool
 
+/-! ### The pool that runs
+
+A `Core.Pool.Pool` is the caller's memory with a proof that it holds a pool. Its
+`state` is what the specification makes of the words. -/
+
+section PoolCore
+open Cada.Core.Pool
+
+variable (p : Core.Pool.Pool)
+
+-- Starting works over any memory that is large enough, for exactly these shapes.
+example (c b : UInt64) :
+    poolWords c b ≠ 0 ↔ (0 < c.toNat ∧ c.toNat ≤ 2 ^ 16) ∧ 0 < b.toNat ∧ b.toNat ≤ c.toNat :=
+  poolWords_valid c b
+example (c b : UInt64) (h : poolWords c b ≠ 0) :
+    (poolWords c b).toNat = 21 + c.toNat + (c.toNat + 63) / 64 + b.toNat := toNat_poolWords h
+example (c b : UInt64) (s : Storage c b) :
+    Pool.start .tagged c.toNat = .ok (start c b s).state ∧ (start c b s).limit = b.toNat :=
+  start_eq c b s
+
+-- Each compiled call changes the state as the specification does, and answers
+-- what it answers, on every argument.
+example : Pool.exec p.state .take = ((take p).state, (take p).takeReply) := take_eq p
+example (n : UInt64) : Pool.exec p.state (.takeMany (min n.toNat p.limit)) =
+    ((takeMany p n).state, (takeMany p n).takeManyReply) := takeMany_eq p n
+example (h : UInt64) : Pool.exec p.state (.resolve (.decode h.toNat)) =
+    ((resolve p h).state, (resolve p h).resolveReply) := resolve_eq p h
+example (h : UInt64) : Pool.exec p.state (.releaseHandle (.decode h.toNat)) =
+    ((releaseHandle p h).state, (releaseHandle p h).releaseHandleReply) := releaseHandle_eq p h
+
+-- So does any sequence of them.
+example (cs : List Call) :
+    (cs.foldl Call.run p).state = Pool.run p.state (cs.map (Call.request p.limit)) := run_eq cs p
+
+-- For one: a handle given back is refused for ever.
+example (h : UInt64) (hh : p.state.Holds (.decode h.toNat)) (cs : List Call) :
+    (resolve (cs.foldl Call.run (releaseHandle p h)) h).resolveReply = .refused .stale :=
+  released_handle_stale p h hh cs
+
+end PoolCore
+
 /-! ## C. Region heap -/
 
 section Heap
