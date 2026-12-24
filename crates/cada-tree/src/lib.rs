@@ -1,0 +1,553 @@
+// SPDX-License-Identifier: MIT
+//! Who holds which block of memory: a buddy allocator over fixed regions, in
+//! memory the caller supplies.
+//!
+//! The block tree is Lean code (`Cada.Core.BlockTree`), compiled and linked by
+//! `build.rs`. `Cada.Refinement.BlockTree` proves that every call does what
+//! `Cada.Spec.BlockTree` says: live blocks never overlap, every byte is live or
+//! free, and a take is refused only when no block could be made. This crate
+//! decides nothing. It passes words to the core and gives its answers types.
+//!
+//! A block is an offset and an order: it has `2^order` bytes and starts at a
+//! multiple of its size. The tree never touches the memory it describes.
+//!
+//! When every split and merge needs the kernel, take one step at a time: ask for
+//! a step, have the kernel do it, then commit it. A step that the kernel refused is
+//! never committed, so the tree and the kernel agree.
+//!
+//! ```
+//! use cada_tree::{BlockTree, Extent, Step};
+//!
+//! struct Guests; // names this tree, so no other tree's blocks fit it
+//! # fn kernel_does(_: Step) -> bool { true }
+//!
+//! let roots = [Extent { offset: 0x4000_0000, order: 24 }];
+//! let mut memory = [0; 600];
+//! assert!(BlockTree::<Guests>::words(16, &roots).is_some_and(|n| n <= memory.len()));
+//! let mut tree = BlockTree::<Guests>::start(&mut memory, 16, &roots).unwrap();
+//!
+//! let block = loop {
+//!     let step = tree.plan(20).unwrap();
+//!     assert!(kernel_does(step));
+//!     if let Some(block) = tree.commit(step).unwrap() {
+//!         break block;
+//!     }
+//! };
+//! assert_eq!(block.extent(), Extent { offset: 0x4000_0000, order: 20 });
+//! tree.release(block).unwrap();
+//! ```
+//!
+//! For a region the caller already owns, [`BlockTree::take`] makes all the steps, and
+//! [`BlockTree::place`] starts a tree with a list of blocks already taken.
+//!
+//! A block is given back by value, so giving it back twice does not compile:
+//!
+//! ```compile_fail,E0382
+//! # use cada_tree::{BlockTree, Extent};
+//! # let mut memory = [0; 100];
+//! # let roots = [Extent { offset: 0, order: 12 }];
+//! # let mut tree = BlockTree::<()>::start(&mut memory, 12, &roots).unwrap();
+//! let block = tree.take(12).unwrap();
+//! let _ = tree.release(block);
+//! let _ = tree.release(block);
+//! ```
+//!
+//! Neither does giving it to a tree with another name:
+//!
+//! ```compile_fail,E0308
+//! # use cada_tree::{BlockTree, Extent};
+//! # struct A;
+//! # struct B;
+//! # let (mut m, mut n) = ([0; 100], [0; 100]);
+//! # let roots = [Extent { offset: 0, order: 12 }];
+//! # let mut a = BlockTree::<A>::start(&mut m, 12, &roots).unwrap();
+//! # let mut b = BlockTree::<B>::start(&mut n, 12, &roots).unwrap();
+//! let block = a.take(12).unwrap();
+//! let _ = b.release(block);
+//! ```
+
+#![no_std]
+#![deny(missing_docs)]
+
+use core::fmt;
+use core::marker::PhantomData;
+
+/// The linked core, declared by `build.rs`.
+mod linked {
+    include!(concat!(env!("OUT_DIR"), "/calls.rs"));
+}
+
+/// The status word of a call that did what was asked.
+const DONE: u64 = 0;
+/// The status of an order below the smallest.
+const BAD_ORDER: u64 = 2;
+/// The status of a start that needs more memory.
+const TOO_LITTLE: u64 = 6;
+
+/// The words before the table of roots.
+const HEADER: usize = 6;
+/// The words of a root in the table.
+const ROW: usize = 3;
+/// The words of a demand: its order, and where its block's offset is written.
+const DEMAND: usize = 2;
+
+/// The numbers of the steps; see `Cada.Core.BlockTree.stepOf`.
+const TAKE: u64 = 0;
+const SPLIT: u64 = 1;
+const MERGE: u64 = 2;
+const RELEASE: u64 = 3;
+
+/// A range of `2^order` bytes. It is only a description: holding one gives no
+/// right to the bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Extent {
+    /// Where it starts.
+    pub offset: u64,
+    /// The base-2 logarithm of its size.
+    pub order: u32,
+}
+
+/// One step on the tree, for the kernel to do and then [`BlockTree::commit`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Step {
+    /// Hand out this free block.
+    Take(Extent),
+    /// Divide this free block into its two halves.
+    Split(Extent),
+    /// Join the two free halves of this range into one block.
+    Merge(Extent),
+}
+
+/// A block of the tree named `T`, held by whoever has this value. It is not
+/// `Copy` or `Clone`, so it has one holder.
+///
+/// A block that is dropped stays taken: give it back with [`BlockTree::release`].
+#[must_use = "a block that is dropped stays taken"]
+pub struct Block<T> {
+    extent: Extent,
+    tree: PhantomData<fn() -> T>,
+}
+
+impl<T> Block<T> {
+    const fn new(extent: Extent) -> Self {
+        Self {
+            extent,
+            tree: PhantomData,
+        }
+    }
+
+    /// Which bytes it is.
+    #[must_use]
+    pub const fn extent(&self) -> Extent {
+        self.extent
+    }
+}
+
+impl<T> fmt::Debug for Block<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Block").field(&self.extent).finish()
+    }
+}
+
+/// Why there is no step towards a block, or no block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TakeError {
+    /// The order is below the smallest block's.
+    Order,
+    /// No block of this order is free, and none can be made by splitting and
+    /// merging what is free.
+    Exhausted,
+}
+
+/// The step does not fit the tree as it is now: what it takes, splits or merges is
+/// not free, or it splits a smallest block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotFree;
+
+/// The block is not live in this tree. This happens only to a block of another
+/// tree with the same name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotLive;
+
+/// Why a block tree did not start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartError {
+    /// The roots are not a configuration: each must be aligned to its size, no
+    /// smaller than the smallest block, and entirely above the one before it. Or
+    /// they are over the limits: 65,536 roots, orders below 64, and at most 30
+    /// orders from the smallest block to a root.
+    Config,
+    /// The memory is smaller than this many words.
+    Memory(usize),
+}
+
+/// Why [`BlockTree::place`] did not start a tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaceError {
+    /// The tree itself does not start.
+    Start(StartError),
+    /// There is no way to place all the blocks, or one is smaller than the smallest
+    /// block.
+    Demands,
+}
+
+/// A block tree. `T` names it, so that a block of one tree cannot be given to
+/// another; give each tree a type of its own.
+pub struct BlockTree<'a, T> {
+    /// What the core left behind: always a well-formed block tree.
+    memory: &'a mut [u64],
+    name: PhantomData<fn() -> T>,
+}
+
+impl<'a, T> BlockTree<'a, T> {
+    /// How many words of memory a tree over these roots needs, when its smallest
+    /// block has order `min_order`. `None` if the roots are over the limits.
+    ///
+    /// The core works this out for itself when it starts, and does not rely on it.
+    #[must_use]
+    pub fn words(min_order: u32, roots: &[Extent]) -> Option<usize> {
+        if roots.len() > 65_536 || roots.iter().any(|root| root.order > 63) {
+            return None;
+        }
+        let table = roots.len().checked_mul(ROW)?.checked_add(HEADER)?;
+        roots.iter().try_fold(table, |words, root| {
+            let levels = root.order.checked_sub(min_order).filter(|&l| l <= 30)?;
+            words.checked_add(1_usize.checked_shl(levels.checked_add(1)?)?)
+        })
+    }
+
+    /// Starts a tree with every root one free block. The roots are in order of
+    /// offset. What the memory held does not matter.
+    pub fn start(
+        memory: &'a mut [u64],
+        min_order: u32,
+        roots: &[Extent],
+    ) -> Result<Self, StartError> {
+        let words = Self::words(min_order, roots).ok_or(StartError::Config)?;
+        let memory = memory.get_mut(..words).ok_or(StartError::Memory(words))?;
+        let table = memory.get_mut(HEADER..).unwrap_or_default();
+        for (row, root) in table.chunks_exact_mut(ROW).zip(roots) {
+            if let [offset, order, _] = row {
+                *offset = root.offset;
+                *order = root.order.into();
+            }
+        }
+        // SAFETY: `memory` is ours alone for `'a`, has exactly the length given
+        // here, and `words` is never below the 6 words of the header. That is all
+        // `Roots` asks; the core checks the rest.
+        unsafe {
+            linked::cada_tree_start(
+                min_order.into(),
+                roots.len() as u64,
+                memory.len() as u64,
+                memory.as_mut_ptr(),
+            );
+        }
+        let tree = Self {
+            memory,
+            name: PhantomData,
+        };
+        match tree.word(0) {
+            DONE => Ok(tree),
+            TOO_LITTLE => Err(StartError::Memory(
+                usize::try_from(tree.word(1)).unwrap_or(usize::MAX),
+            )),
+            _ => Err(StartError::Config),
+        }
+    }
+
+    /// The next step towards a block of this order. It changes nothing.
+    ///
+    /// Committing each step and asking again reaches [`Step::Take`]. The steps
+    /// before it are splits of the smallest free block that is large enough, or,
+    /// when there is none, merges of the first region that is wholly free.
+    pub fn plan(&mut self, order: u32) -> Result<Step, TakeError> {
+        // SAFETY: `memory` holds a well-formed block tree: `start` made one, every
+        // call of the core leaves one (`Cada.Core.BlockTree.BlockTree.wf`), and
+        // nothing else writes to it. It is borrowed mutably for the call.
+        unsafe { linked::cada_tree_plan(self.memory.as_mut_ptr(), order.into()) };
+        self.refused()?;
+        let extent = self.answer();
+        Ok(match self.word(1) {
+            TAKE => Step::Take(extent),
+            SPLIT => Step::Split(extent),
+            _ => Step::Merge(extent),
+        })
+    }
+
+    /// Records a step that the kernel has done. The block of a [`Step::Take`] is
+    /// returned.
+    ///
+    /// Any step is accepted that fits the tree as it is now, whether or not
+    /// [`plan`](Self::plan) proposed it. A refusal changes nothing.
+    pub fn commit(&mut self, step: Step) -> Result<Option<Block<T>>, NotFree> {
+        let (kind, extent) = match step {
+            Step::Take(extent) => (TAKE, extent),
+            Step::Split(extent) => (SPLIT, extent),
+            Step::Merge(extent) => (MERGE, extent),
+        };
+        if self.step(kind, extent) {
+            Ok((kind == TAKE).then(|| Block::new(extent)))
+        } else {
+            Err(NotFree)
+        }
+    }
+
+    /// Takes a block of this order, making every step itself. Use it only where
+    /// no step needs the kernel. A refusal changes nothing.
+    pub fn take(&mut self, order: u32) -> Result<Block<T>, TakeError> {
+        // SAFETY: as in `plan`.
+        unsafe { linked::cada_tree_take(self.memory.as_mut_ptr(), order.into()) };
+        self.refused()?;
+        Ok(Block::new(self.answer()))
+    }
+
+    /// Gives a block back. It is merged with its neighbour only when a later
+    /// request needs that.
+    pub fn release(&mut self, block: Block<T>) -> Result<(), NotLive> {
+        if self.step(RELEASE, block.extent) {
+            Ok(())
+        } else {
+            Err(NotLive)
+        }
+    }
+
+    /// How many words of memory [`place`](Self::place) needs for this many blocks.
+    #[must_use]
+    pub fn words_to_place(min_order: u32, roots: &[Extent], blocks: usize) -> Option<usize> {
+        Self::words(min_order, roots)?.checked_add(blocks.checked_mul(DEMAND)?)
+    }
+
+    /// Starts a tree and takes a block of each of these orders, which may be listed
+    /// in any order. It passes each block to `give` with its position in the list.
+    ///
+    /// This succeeds whenever any placement of the blocks exists. If it is refused,
+    /// `give` was not called.
+    pub fn place(
+        memory: &'a mut [u64],
+        min_order: u32,
+        roots: &[Extent],
+        orders: &[u32],
+        mut give: impl FnMut(usize, Block<T>),
+    ) -> Result<Self, PlaceError> {
+        let config = PlaceError::Start(StartError::Config);
+        let at = Self::words(min_order, roots).ok_or(config)?;
+        let words = Self::words_to_place(min_order, roots, orders.len()).ok_or(config)?;
+        let memory = memory
+            .get_mut(..words)
+            .ok_or(PlaceError::Start(StartError::Memory(words)))?;
+        BlockTree::<T>::start(memory, min_order, roots).map_err(PlaceError::Start)?;
+        let demands = memory.get_mut(at..).unwrap_or_default();
+        for (demand, &order) in demands.chunks_exact_mut(DEMAND).zip(orders) {
+            if let [wanted, _] = demand {
+                *wanted = order.into();
+            }
+        }
+        // SAFETY: `memory` is ours alone for `'a` and has exactly the length given
+        // here. `start` left a well-formed block tree in it, and only words after its
+        // trees were written since. The core checks the rest.
+        unsafe {
+            linked::cada_tree_place(
+                memory.len() as u64,
+                at as u64,
+                orders.len() as u64,
+                memory.as_mut_ptr(),
+            );
+        }
+        let tree = Self {
+            memory,
+            name: PhantomData,
+        };
+        if tree.word(0) != DONE {
+            return Err(PlaceError::Demands);
+        }
+        let demands = tree.memory.get(at..).unwrap_or_default();
+        for (i, (demand, &order)) in demands.chunks_exact(DEMAND).zip(orders).enumerate() {
+            if let &[_, offset] = demand {
+                give(i, Block::new(Extent { offset, order }));
+            }
+        }
+        Ok(tree)
+    }
+
+    /// Commits a step by its number. False if it was refused.
+    fn step(&mut self, kind: u64, extent: Extent) -> bool {
+        // SAFETY: as in `plan`.
+        unsafe {
+            linked::cada_tree_commit(
+                self.memory.as_mut_ptr(),
+                kind,
+                extent.offset,
+                extent.order.into(),
+            );
+        }
+        self.word(0) == DONE
+    }
+
+    /// Why the last plan or take was refused, if it was.
+    fn refused(&self) -> Result<(), TakeError> {
+        match self.word(0) {
+            DONE => Ok(()),
+            BAD_ORDER => Err(TakeError::Order),
+            _ => Err(TakeError::Exhausted),
+        }
+    }
+
+    /// The block that the last plan or take answered with.
+    fn answer(&self) -> Extent {
+        Extent {
+            offset: self.word(2),
+            order: u32::try_from(self.word(3)).unwrap_or(u32::MAX),
+        }
+    }
+
+    /// A word of the tree. Every tree has more than the four the core answers in.
+    fn word(&self, i: usize) -> u64 {
+        self.memory.get(i).copied().unwrap_or(u64::MAX)
+    }
+}
+
+impl<T> fmt::Debug for BlockTree<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BlockTree")
+            .field("min_order", &self.word(4))
+            .field("roots", &self.word(5))
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use std::vec::Vec;
+
+    const fn extent(offset: u64, order: u32) -> Extent {
+        Extent { offset, order }
+    }
+
+    fn started<'a>(memory: &'a mut Vec<u64>, min: u32, roots: &[Extent]) -> BlockTree<'a, ()> {
+        memory.resize(BlockTree::<()>::words(min, roots).unwrap(), 0xdead_beef);
+        BlockTree::start(memory, min, roots).unwrap()
+    }
+
+    #[test]
+    fn only_possible_trees_start() {
+        let start = |min, roots: &[Extent]| {
+            let mut memory = std::vec![7; 5000];
+            BlockTree::<()>::start(&mut memory, min, roots).err()
+        };
+        assert_eq!(start(12, &[extent(0, 12), extent(4096, 12)]), None);
+        assert_eq!(start(0, &[extent(u64::MAX, 0)]), None);
+        assert_eq!(start(60, &[extent(1 << 63, 63)]), None);
+        assert_eq!(start(12, &[]), None);
+        for (min, roots) in [
+            (12, [extent(4096, 12), extent(0, 12)]),    // out of order
+            (12, [extent(0, 13), extent(4096, 12)]),    // overlap
+            (12, [extent(0, 12), extent(0, 12)]),       // the same twice
+            (12, [extent(0, 12), extent(4097, 12)]),    // not aligned
+            (13, [extent(0, 13), extent(8192, 12)]),    // too small
+            (12, [extent(0, 12), extent(1 << 43, 43)]), // too many orders
+            (63, [extent(0, 63), extent(0, 64)]),       // too large
+        ] {
+            assert_eq!(start(min, &roots), Some(StartError::Config), "{roots:?}");
+        }
+        let many: Vec<Extent> = (0..65_537).map(|i| extent(i, 0)).collect();
+        let mut memory = std::vec![0; 1 << 20];
+        assert!(BlockTree::<()>::start(&mut memory, 0, &many[1..]).is_ok());
+        assert_eq!(
+            BlockTree::<()>::start(&mut memory, 0, &many).err(),
+            Some(StartError::Config)
+        );
+    }
+
+    #[test]
+    fn little_memory_is_refused_and_nothing_past_the_end_is_touched() {
+        let roots = [extent(0, 3), extent(8, 1)];
+        assert_eq!(BlockTree::<()>::words(0, &roots), Some(6 + 6 + 16 + 4));
+        for words in 0..32 {
+            let mut memory = std::vec![0; words];
+            assert_eq!(
+                BlockTree::<()>::start(&mut memory, 0, &roots).err(),
+                Some(StartError::Memory(32))
+            );
+        }
+        let mut memory = [9; 34];
+        let mut tree = BlockTree::<()>::start(&mut memory, 0, &roots).unwrap();
+        while let Ok(block) = tree.take(0) {
+            assert!(block.extent().offset < 10);
+        }
+        assert_eq!(memory[32..], [9, 9]);
+    }
+
+    #[test]
+    fn steps_lead_to_a_block_and_back() {
+        let mut memory = Vec::new();
+        let mut tree = started(&mut memory, 12, &[extent(1 << 20, 14)]);
+        let base = 1 << 20;
+        assert_eq!(tree.plan(11), Err(TakeError::Order));
+        assert_eq!(tree.plan(15), Err(TakeError::Exhausted));
+        assert_eq!(tree.plan(12), Ok(Step::Split(extent(base, 14))));
+        // A step that the kernel refused is not committed, and nothing changed.
+        assert_eq!(tree.plan(12), Ok(Step::Split(extent(base, 14))));
+        for order in [14, 13] {
+            let step = tree.plan(12).unwrap();
+            assert_eq!(step, Step::Split(extent(base, order)));
+            assert!(tree.commit(step).unwrap().is_none());
+        }
+        let step = tree.plan(12).unwrap();
+        assert_eq!(step, Step::Take(extent(base, 12)));
+        let block = tree.commit(step).unwrap().unwrap();
+        // The same step again would hand the block out twice.
+        assert_eq!(tree.commit(step).err(), Some(NotFree));
+        assert_eq!(
+            tree.commit(Step::Split(extent(base, 12))).err(),
+            Some(NotFree)
+        );
+        assert_eq!(
+            tree.commit(Step::Merge(extent(base, 13))).err(),
+            Some(NotFree)
+        );
+        assert_eq!(tree.plan(14), Err(TakeError::Exhausted));
+        tree.release(block).unwrap();
+        assert_eq!(tree.plan(14), Ok(Step::Merge(extent(base, 13))));
+        assert_eq!(tree.take(14).unwrap().extent(), extent(base, 14));
+    }
+
+    #[test]
+    fn a_block_of_another_tree_with_the_same_name_is_refused() {
+        let (mut m, mut n) = (Vec::new(), Vec::new());
+        let mut a = started(&mut m, 0, &[extent(0, 4)]);
+        let mut b = started(&mut n, 0, &[extent(0, 4)]);
+        let block = a.take(2).unwrap();
+        assert_eq!(b.release(block), Err(NotLive));
+    }
+
+    #[test]
+    fn placement_is_all_or_nothing() {
+        let place = |orders: &[u32], words: usize| {
+            let mut memory = std::vec![8; words];
+            let mut at = std::vec![None; orders.len()];
+            BlockTree::<()>::place(&mut memory, 0, &[extent(8, 3)], orders, |i, block| {
+                at[i] = Some(block.extent());
+            })
+            .map(|mut tree| tree.take(0).map(|b| b.extent()))
+            .map(|next| (next, at))
+        };
+        // In the order given, these would not fit.
+        let (next, at) = place(&[0, 1, 2], 31).unwrap();
+        assert_eq!(at, [extent(14, 0), extent(12, 1), extent(8, 2)].map(Some));
+        assert_eq!(next, Ok(extent(15, 0)));
+        let (next, _) = place(&[0, 1, 2, 0], 33).unwrap();
+        assert_eq!(next, Err(TakeError::Exhausted));
+        assert_eq!(place(&[], 25).unwrap().0, Ok(extent(8, 0)));
+        for orders in [&[0, 1, 2, 0, 0][..], &[4], &[64], &[0, u32::MAX]] {
+            assert_eq!(place(orders, 40).err(), Some(PlaceError::Demands));
+        }
+        assert_eq!(
+            place(&[0, 1, 2], 30).err(),
+            Some(PlaceError::Start(StartError::Memory(31)))
+        );
+    }
+}

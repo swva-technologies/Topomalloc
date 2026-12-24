@@ -1,0 +1,172 @@
+-- SPDX-License-Identifier: MIT
+import Cada.Spec.BlockTree
+
+/-!
+Runs the block tree's specification on pseudo-random requests and prints what it
+answers, for `cada-image` to compare with the compiled core, as `PoolVectors.lean`
+does for the pool.
+
+The output is decimal numbers. A run is `smallest roots`, an offset and an order for
+each root, a number of blocks to place at start and an order for each, and then a
+status: 0 if they were placed, and 1 if not, which ends the run. The offset of each
+block follows, then a number of calls, and then the calls. A call is one of these,
+and then its answer:
+
+* `0 order` for plan. The answer is a status and, when that is 0, a step: its
+  number, offset and order.
+* `1 number offset order` for commit. The answer is a status.
+* `2 order` for take. The answer is a status and, when that is 0, an offset and an
+  order.
+
+The steps are 0 take, 1 split, 2 merge and 3 release. The statuses are those of
+`Cada.Core.BlockTree`. A block to release is always aligned, because the replay
+can make no other.
+-/
+
+open Cada Cada.BlockTree
+
+/-- What the generator keeps between calls. -/
+structure Gen where
+  /-- The tree. -/
+  tree : State
+  /-- Its random state. -/
+  seed : UInt64
+  /-- The last step planned and not yet committed. -/
+  next : Option Step := none
+
+/-- A number below `n`. -/
+def draw (g : Gen) (n : Nat) : Nat × Gen :=
+  let s := g.seed * 6364136223846793005 + 1442695040888963407
+  ((s >>> 33).toNat % n, { g with seed := s })
+
+/-- The status word of a refusal. -/
+def statusOf : Refusal → Nat
+  | .badConfig => 1
+  | .badOrder => 2
+  | .exhausted => 3
+  | .notFree => 4
+  | .notLive => 5
+
+/-- The number of a step and its block. -/
+def numbers : Step → String
+  | .take b => s!"0 {b.offset} {b.order}"
+  | .split b => s!"1 {b.offset} {b.order}"
+  | .merge b => s!"2 {b.offset} {b.order}"
+  | .release b => s!"3 {b.offset} {b.order}"
+
+/-- An element of a list, if it has any. -/
+def choose (g : Gen) (bs : List Block) : Option Block × Gen :=
+  let (i, g) := draw g (max 1 bs.length)
+  (bs[i]?, g)
+
+/-- An order to ask for: usually a small one, and sometimes an impossible one. -/
+def drawOrder (g : Gen) : Nat × Gen :=
+  let top := g.tree.config.maxOrder
+  let (kind, g) := draw g 8
+  if kind = 0 then draw g (top + 3)
+  else
+    let (a, g) := draw g (top - g.tree.minOrder + 1)
+    let (b, g) := draw g (a + 1)
+    (g.tree.minOrder + b, g)
+
+/-- A block to name in a step: a near miss of a real one, or noise. -/
+def drawBlock (g : Gen) : Block × Gen :=
+  let (kind, g) := draw g 4
+  let (b, g) := choose g (if kind = 0 then g.tree.live else g.tree.free)
+  let b := b.getD ⟨0, g.tree.minOrder⟩
+  let (change, g) := draw g 6
+  let (o, g) := drawOrder g
+  match change with
+  | 0 => (⟨b.offset, o⟩, g)
+  | 1 => (⟨b.offset + 2 ^ b.order, b.order⟩, g)
+  | 2 => (⟨b.offset + 1, b.order⟩, g)
+  | 3 => (⟨g.seed.toNat, o⟩, g)
+  | _ => (b, g)
+
+/-- A step to commit that was not planned. -/
+def drawStep (g : Gen) : Step × Gen :=
+  let (b, g) := drawBlock g
+  let b : Block := ⟨b.offset % offsetLimit, b.order % 64⟩
+  let (kind, g) := draw g 6
+  match kind with
+  | 0 => (.take b, g)
+  | 1 => (.split b, g)
+  | 2 => (.merge ⟨b.offset / 2 ^ (b.order + 1) * 2 ^ (b.order + 1), b.order + 1⟩, g)
+  | 3 => (.merge b, g)
+  | _ => (.release ⟨b.offset / 2 ^ b.order * 2 ^ b.order, b.order⟩, g)
+
+/-- Commits a step: what to print and the state after. -/
+def commitLine (g : Gen) (step : Step) : String × Gen :=
+  match commit g.tree step with
+  | .ok s => (s!"1 {numbers step} 0", { g with tree := s, next := none })
+  | .error r => (s!"1 {numbers step} {statusOf r}", { g with next := none })
+
+/-- One call: what to print and the state after. `eager` of 8 calls ask. -/
+def call (g : Gen) (eager : Nat) : String × Gen :=
+  let (k, g) := draw g 8
+  match g.next with
+  | some step => if k = 0 then ("", { g with next := none }) else commitLine g step
+  | none =>
+    if k < eager then
+      let (o, g) := drawOrder g
+      if k = 0 then
+        match take g.tree o with
+        | .ok (b, s) => (s!"2 {o} 0 {b.offset} {b.order}", { g with tree := s })
+        | .error r => (s!"2 {o} {statusOf r}", g)
+      else
+        match plan g.tree o with
+        | .ok step => (s!"0 {o} 0 {numbers step}", { g with next := some step })
+        | .error r => (s!"0 {o} {statusOf r}", g)
+    else if k = 7 then
+      let (step, g) := drawStep g
+      commitLine g step
+    else
+      let (b, g) := choose g g.tree.live
+      match b with
+      | some b => commitLine g (.release b)
+      | none => ("", g)
+
+/-- Places blocks of random orders at start, sometimes more than fit. -/
+def drawDemands (minOrder : Nat) (roots : List Block) (n : Nat) (seed : UInt64) : List Nat :=
+  let step := fun (os, g) _ =>
+    let (o, g) := drawOrder g
+    (o :: os, g)
+  ((List.range n).foldl step
+    ([], { tree := ⟨minOrder, roots.map (·, .free)⟩, seed : Gen })).1
+
+/-- One run. Calls alternate between mostly taking and mostly giving back. -/
+def printRun (minOrder : Nat) (roots : List Block) (orders : List Nat) (count : Nat)
+    (seed : UInt64) : IO Unit := do
+  unless (start ⟨minOrder, roots⟩).isOk do throw (IO.userError "no such block tree")
+  IO.println s!"{minOrder} {roots.length}"
+  for r in roots do IO.println s!"{r.offset} {r.order}"
+  IO.println s!"{orders.length} {" ".intercalate (orders.map toString)}"
+  let .ok (placed, tree) := place ⟨minOrder, roots⟩ (orders.zipIdx.map fun (o, i) => ⟨i, o⟩)
+    | IO.println "1"
+  let offset := fun i => (placed.find? (·.1.tag = i)).elim 0 (·.2.offset)
+  IO.println s!"0 {" ".intercalate ((List.range orders.length).map fun i => s!"{offset i}")}"
+  let mut lines : Array String := #[]
+  let mut g : Gen := { tree, seed }
+  for i in [0:count] do
+    let (line, g') := call g (if i % 200 < 100 then 7 else 3)
+    unless line.isEmpty do lines := lines.push line
+    g := g'
+  IO.println s!"{lines.size}"
+  for line in lines do IO.println line
+
+/-- One smallest block, one root of several depths, several roots with gaps and
+without, and roots at the end of the 64-bit range. -/
+def main : IO Unit := do
+  let mut seed : UInt64 := 1
+  for (minOrder, roots, count) in
+      ([(0, [⟨0, 0⟩], 40), (12, [⟨4096, 12⟩], 40), (0, [⟨0, 1⟩], 100), (0, [⟨8, 3⟩], 400),
+        (12, [⟨1 <<< 30, 18⟩], 800), (4, [⟨0, 5⟩, ⟨32, 5⟩, ⟨64, 6⟩, ⟨256, 8⟩], 800),
+        (0, [⟨0, 2⟩, ⟨5, 0⟩, ⟨6, 1⟩, ⟨16, 4⟩, ⟨40, 3⟩], 800),
+        (21, [⟨1 <<< 30, 30⟩, ⟨2 <<< 30, 31⟩, ⟨4 <<< 30, 32⟩], 1200),
+        (60, [⟨0, 62⟩, ⟨1 <<< 63, 63⟩], 400),
+        (0, [⟨(1 <<< 64) - 16, 4⟩], 400)] : List (Nat × List Block × Nat)) do
+    printRun minOrder roots [] count seed
+    seed := seed + 1
+    for n in [1, 2, 3, 4, 6, 8, 12, 16, 24] do
+      printRun minOrder roots (drawDemands minOrder roots n seed) (count / 10) seed
+      seed := seed + 1

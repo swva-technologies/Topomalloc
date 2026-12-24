@@ -4,14 +4,19 @@ version = 4
 
 [[package]]
 name = "cada-image"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "cada-pool",
+ "cada-tree",
 ]
 
 [[package]]
 name = "cada-pool"
-version = "0.6.1"
+version = "0.6.2"
+
+[[package]]
+name = "cada-tree"
+version = "0.6.2"
 
 [[package]]
 name = "itoa"
@@ -88,7 +93,7 @@ dependencies = [
 
 [[package]]
 name = "size-class-gen"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -113,7 +118,7 @@ checksum = "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
 
 [[package]]
 name = "xtask"
-version = "0.6.1"
+version = "0.6.2"
 
 [[package]]
 name = "zmij"

@@ -3,7 +3,8 @@
 
 use cada_pool::{Exhausted, Handle, Pool, Slot};
 
-use crate::direct::Direct;
+use super::direct::Direct;
+use crate::vectors::{Failure, Vectors};
 
 /// The vectors, made by `build.rs`.
 const VECTORS: &str = include_str!(concat!(env!("OUT_DIR"), "/pool.vectors"));
@@ -73,15 +74,6 @@ impl Subject for Direct<'_> {
     }
 }
 
-/// Why a replay failed. The number is how many calls had agreed before.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Failure {
-    /// The vectors are not in their format, or there are too few.
-    Malformed(usize),
-    /// A call answered something else than the specification.
-    Differs(usize),
-}
-
 /// A way to make a pool.
 pub(crate) trait Maker {
     /// The pool it makes.
@@ -115,59 +107,41 @@ impl Maker for Written {
 /// Replays every run against the pools `M` makes in `memory`, and returns how
 /// many calls agreed.
 pub(crate) fn replay<M: Maker>(memory: &mut [u64]) -> Result<usize, Failure> {
-    let mut numbers = VECTORS.split_ascii_whitespace().map(str::parse::<u64>);
-    let mut agreed = 0;
-    while let Some(first) = numbers.next() {
-        let mut next = || match numbers.next() {
-            Some(Ok(n)) => Ok(n),
-            _ => Err(Failure::Malformed(agreed)),
-        };
-        let capacity = first.map_err(|_| Failure::Malformed(agreed))?;
-        let (batch, count) = (next()?, next()?);
+    let mut vectors = Vectors::new(VECTORS);
+    while let Some(capacity) = vectors.first()? {
+        let capacity = u32::try_from(capacity).map_err(|_| vectors.malformed())?;
+        let (batch, count) = (vectors.small()?, vectors.next()?);
         // What the memory held before must not matter.
         memory.fill(0x5555_5555_5555_5555);
-        let mut pool =
-            M::start(memory, narrow(capacity)?, narrow(batch)?).ok_or(Failure::Differs(agreed))?;
+        let mut pool = M::start(memory, capacity, batch).ok_or(Failure::Differs(vectors.agreed))?;
         for _ in 0..count {
-            let mut next = || match numbers.next() {
-                Some(Ok(n)) => Ok(n),
-                _ => Err(Failure::Malformed(agreed)),
-            };
-            if !agrees(&mut pool, &mut next)? {
-                return Err(Failure::Differs(agreed));
-            }
-            agreed += 1;
+            let agrees = agrees(&mut pool, &mut vectors)?;
+            vectors.check(agrees)?;
         }
     }
-    if agreed < FEWEST {
-        return Err(Failure::Malformed(agreed));
-    }
-    Ok(agreed)
-}
-
-/// A number that must fit 32 bits.
-fn narrow(n: u64) -> Result<u32, Failure> {
-    u32::try_from(n).map_err(|_| Failure::Malformed(0))
+    vectors.finish(FEWEST)
 }
 
 /// Makes one call and compares its answer with the specification's.
-fn agrees(
-    pool: &mut impl Subject,
-    next: &mut impl FnMut() -> Result<u64, Failure>,
-) -> Result<bool, Failure> {
-    let (call, argument, status) = (next()?, next()?, next()?);
+fn agrees(pool: &mut impl Subject, vectors: &mut Vectors) -> Result<bool, Failure> {
+    let (call, argument, status) = (vectors.next()?, vectors.next()?, vectors.next()?);
     let done = status == 0;
-    Ok(match call {
-        0 => {
-            let expected = if done { Some(next()?) } else { None };
-            pool.take() == expected
+    let mut answer = || {
+        if done {
+            vectors.next().map(Some)
+        } else {
+            Ok(None)
         }
+    };
+    Ok(match call {
+        0 => pool.take() == answer()?,
         1 => {
-            let expected = if done { Some(next()?) } else { None };
+            let expected = answer()?;
+            let most = u32::try_from(argument).map_err(|_| vectors.malformed())?;
             let mut same = true;
             let mut failure = None;
             let mut given = 0;
-            let taken = pool.take_many(narrow(argument)?, &mut |handle| match next() {
+            let taken = pool.take_many(most, &mut |handle| match vectors.next() {
                 Ok(n) => {
                     same &= n == handle;
                     given += 1;
@@ -179,12 +153,9 @@ fn agrees(
             }
             same && taken.map(|n| n as u64) == expected && given == expected.unwrap_or(0)
         }
-        2 => {
-            let expected = if done { Some(next()?) } else { None };
-            pool.resolve(argument) == expected
-        }
+        2 => pool.resolve(argument) == answer()?,
         3 => pool.release(argument).is_some() == done,
-        _ => return Err(Failure::Malformed(0)),
+        _ => return Err(vectors.malformed()),
     })
 }
 
