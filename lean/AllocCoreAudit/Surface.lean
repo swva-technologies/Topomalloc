@@ -1,0 +1,278 @@
+-- SPDX-License-Identifier: MIT
+import AllocCore
+
+/-!
+# What the allocator cores promise
+
+Every promised theorem, restated in plain terms and discharged by the theorem
+that proves it. Renaming, deleting or weakening one fails this module's build,
+so this file is the one to review and the one to cite.
+
+`Invariant` is defined in each specification. It holds at start and no call can
+break it, so "for every state with the invariant" covers every state a caller
+can reach.
+-/
+
+namespace AllocCoreAudit
+
+open AllocCore
+
+/-! ## A. Block tree -/
+
+section BlockTree
+open AllocCore.BlockTree
+
+variable {c : Config} {s s' : State}
+
+-- The invariant holds at start and survives every call, valid or not.
+example (h : start c = .ok s) : s.Invariant ∧ s.config = c ∧ s.live = [] := start_spec h
+example (hs : s.Invariant) (req : Request) :
+    (exec s req).1.Invariant ∧ (exec s req).1.config = s.config := exec_invariant hs req
+
+-- Live blocks are pairwise disjoint, aligned to their size, and inside a root.
+example (hs : s.Invariant) :
+    s.live.Pairwise fun a b => a.offset + 2 ^ a.order ≤ b.offset ∨ b.offset + 2 ^ b.order ≤ a.offset :=
+  live_pairwise hs
+example (hs : s.Invariant) {b : Block} (hb : b ∈ s.live) :
+    b.offset % 2 ^ b.order = 0 ∧
+      (∃ r ∈ s.config.roots, r.offset ≤ b.offset ∧ b.offset + 2 ^ b.order ≤ r.offset + 2 ^ r.order) ∧
+      s.minOrder ≤ b.order := live_geometry hs hb
+
+-- Bytes are conserved in every state, so by every step.
+example (hs : s.Invariant) : bytes s.live + bytes s.free = bytes s.config.roots :=
+  bytes_conserved hs
+
+-- What each accepted step does.
+example (hs : s.Invariant) {b : Block} (h : commit s (.take b) = .ok s') :
+    s'.live.Perm (b :: s.live) ∧ s.free.Perm (b :: s'.free) := (commit_spec hs h).2.2
+example (hs : s.Invariant) {b : Block} (h : commit s (.release b) = .ok s') :
+    s.live.Perm (b :: s'.live) ∧ s'.free.Perm (b :: s.free) := (commit_spec hs h).2.2
+example (hs : s.Invariant) {b : Block} (h : commit s (.split b) = .ok s') :
+    s.minOrder < b.order ∧ s'.live = s.live ∧
+      ∃ rest, s.free.Perm (b :: rest) ∧ s'.free.Perm (b.lower :: b.upper :: rest) :=
+  (commit_spec hs h).2.2
+example (hs : s.Invariant) {p : Block} (h : commit s (.merge p) = .ok s') :
+    s.minOrder < p.order ∧ s'.live = s.live ∧
+      ∃ rest, s.free.Perm (p.lower :: p.upper :: rest) ∧ s'.free.Perm (p :: rest) :=
+  (commit_spec hs h).2.2
+
+-- Release is accepted exactly for live blocks.
+example (hs : s.Invariant) (b : Block) : (∃ s', release s b = .ok s') ↔ b ∈ s.live :=
+  release_accepts_iff hs b
+
+-- Planning, aborting and every refusal leave the state unchanged.
+example (req : Request) :
+    (exec s req).1 = s ∨ ∃ step, req = .commit step ∧ (exec s req).2 = .done :=
+  exec_unchanged s req
+
+-- `take` succeeds exactly when a free aligned block of that order exists in some
+-- root. `Available` speaks of bytes, so possible merges count.
+example (b : Block) : s.Available b ↔
+    b.offset % 2 ^ b.order = 0 ∧ (∃ r ∈ s.config.roots, b.Inside r) ∧ ∀ l ∈ s.live, b.Disjoint l :=
+  Iff.rfl
+example (hs : s.Invariant) (k : Nat) :
+    (∃ b s', take s k = .ok (b, s')) ↔
+      s.minOrder ≤ k ∧ ∃ b : Block, b.order = k ∧ s.Available b := take_ok_iff hs k
+example (hs : s.Invariant) (k : Nat) (r : Refusal) :
+    plan s k = .error r ↔
+      (k < s.minOrder ∧ r = .badOrder) ∨
+      (s.minOrder ≤ k ∧ (¬ ∃ b : Block, b.order = k ∧ s.Available b) ∧ r = .exhausted) :=
+  plan_refuses_iff hs k r
+
+-- With no call that can fail, what `take` hands out was available.
+example (hs : s.Invariant) {k : Nat} {b : Block} (h : take s k = .ok (b, s')) :
+    s.minOrder ≤ k ∧ b.order = k ∧ s.Available b ∧ s'.Invariant ∧
+      s'.config = s.config ∧ s'.live.Perm (b :: s.live) := by
+  have := take_spec hs k
+  rwa [h] at this
+
+-- Whatever the kernel answers, one take asks for at most this many steps, a
+-- number fixed by the configuration. A block taken is the only change to the live
+-- blocks, and a take that ends without one changes none of them.
+example {κ : Type} (call : κ → Step → κ × Bool) (x : κ) (hs : s.Invariant) (k : Nat) :
+    let d := drive call k (s.config.stepBound k) x s
+    d.trace.length ≤ max (s.config.maxOrder - k) (2 ^ (k - s.config.minOrder) - 1) + 1 ∧
+      d.result ≠ .error .unfinished ∧
+      (∀ b, d.result = .ok b → b.order = k ∧ d.state.live.Perm (b :: s.live)) ∧
+      ∀ e, d.result = .error e → d.state.live = s.live :=
+  drive_finishes call x hs k
+
+-- For composing with a kernel model: a relation between tree and kernel that
+-- every single call respects holds at the end of the loop, however it ends.
+example {κ : Type} (call : κ → Step → κ × Bool) (R : State → κ → Prop)
+    (accepted : ∀ {s s' x x' step}, s.Invariant → R s x → commit s step = .ok s' →
+      call x step = (x', true) → R s' x')
+    (refused : ∀ {s x x' step}, s.Invariant → R s x → call x step = (x', false) → R s x')
+    (k fuel : Nat) {x : κ} (hs : s.Invariant) (h : R s x) :
+    R (drive call k fuel x s).state (drive call k fuel x s).kernel :=
+  drive_simulates call R accepted refused k hs h
+
+-- `place` succeeds exactly when, for every order `k`, the demand of order at
+-- least `k` fits in the roots of order at least `k` (and no demand is below the
+-- smallest block).
+example (hc : c.Valid) (demands : List Demand) :
+    (∃ r, place c demands = .ok r) ↔
+      (∀ d ∈ demands, c.minOrder ≤ d.order) ∧
+      ∀ k, ((demands.filter (k ≤ ·.order)).map (2 ^ ·.order)).sum ≤
+        bytes (c.roots.filter (k ≤ ·.order)) := place_ok_iff hc demands
+example {demands : List Demand} {placed : List (Demand × Block)} (h : place c demands = .ok (placed, s)) :
+    (placed.map (·.1)).Perm demands ∧ (∀ p ∈ placed, p.2.order = p.1.order) ∧
+      s.Invariant ∧ s.config = c ∧ s.live.Perm (placed.map (·.2)) := place_spec h
+
+-- So it refuses only what no arrangement at all could satisfy.
+example (hc : c.Valid) {demands : List Demand} {blocks : List Block}
+    (hmin : ∀ d ∈ demands, c.minOrder ≤ d.order)
+    (ho : blocks.map (·.order) = demands.map (·.order)) (hd : blocks.Pairwise Block.Disjoint)
+    (hi : ∀ b ∈ blocks, ∃ r ∈ c.roots, b.Inside r) : ∃ r, place c demands = .ok r :=
+  place_optimal hc hmin ho hd hi
+
+end BlockTree
+
+/-! ## B. Pool -/
+
+section Pool
+open AllocCore.Pool
+
+variable {s s' : State}
+
+-- The invariant holds at start and survives every call.
+example {kind : Kind} {n : Nat} (h : start kind n = .ok s) :
+    s.Invariant ∧ s.kind = kind ∧ s.capacity = n ∧ s.freeCount = n := start_spec h
+example (hs : s.Invariant) (req : Request) : (exec s req).1.Invariant := (exec_step s req).2 hs
+
+-- A live slot is never handed out: the slot taken was not held, is held now, and
+-- no other slot changed.
+example {h : Handle} (e : take s = .ok (h, s')) :
+    ¬ s.Live h.index ∧ s'.Holds h ∧ ∀ j, j ≠ h.index → s'.slots[j]? = s.slots[j]? :=
+  take_exclusive e
+
+-- A batch is distinct slots, none held before, as many as asked for or as were
+-- free, whichever is less.
+example (n : Nat) :
+    (takeUpTo s n).1.length = min n s.freeCount ∧
+    (takeUpTo s n).1.Pairwise (fun a b => a.index ≠ b.index) ∧
+    (∀ h ∈ (takeUpTo s n).1, ¬ s.Live h.index ∧ (takeUpTo s n).2.Holds h) ∧
+    ∀ j, (∀ h ∈ (takeUpTo s n).1, h.index ≠ j) → (takeUpTo s n).2.slots[j]? = s.slots[j]? :=
+  takeUpTo_spec n s
+
+-- Free, live and retired slots add up to the capacity.
+example : s.freeCount + s.liveCount + s.retiredCount = s.capacity := counts_conserved s
+
+-- `take` refuses exactly when no slot is free.
+example (r : Refusal) : take s = .error r ↔ s.freeCount = 0 ∧ r = .exhausted := take_refuses_iff s r
+example (n : Nat) (r : Refusal) :
+    takeMany s n = .error r ↔ 0 < n ∧ s.freeCount = 0 ∧ r = .exhausted := takeMany_refuses_iff s n r
+
+-- Release is accepted exactly for held slots.
+example (i : Nat) : (∃ s', release s i = .ok s') ↔ s.Live i := release_accepts_iff s i
+
+-- Once its slot is given back, a handle is refused for ever, whatever calls
+-- follow, and the pool never issues it again.
+example {h : Handle} (hk : s.kind = .tagged) (hh : s.Holds h) (e : release s h.index = .ok s')
+    (reqs : List Request) :
+    resolve (run s' reqs) h = .error .stale ∧ releaseHandle (run s' reqs) h = .error .stale :=
+  stale_refused hk hh e reqs
+example {s₁ s₂ : State} {h h' : Handle} (hk : s.kind = .tagged) (e : take s = .ok (h, s₁))
+    (reqs : List Request) (e' : take (run s₁ reqs) = .ok (h', s₂)) : h ≠ h' :=
+  handles_never_repeat hk e reqs e'
+
+-- A slot is out of service only after 2^48 releases, and never in a plain pool.
+example {kind : Kind} {n : Nat} (h : start kind n = .ok s) (reqs : List Request)
+    (hr : releases s reqs < 2 ^ 48) : (run s reqs).retiredCount = 0 := no_retirement_before h reqs hr
+example (hs : s.Invariant) (hk : s.kind = .plain) : s.retiredCount = 0 := plain_never_retires hs hk
+
+-- A handle is one 64-bit word.
+example {h : Handle} (hi : h.index < 2 ^ 16) (hg : h.generation < 2 ^ 48) :
+    h.encode < 2 ^ 64 ∧ Handle.decode h.encode = h := ⟨encode_lt ⟨hi, hg⟩, decode_encode ⟨hi, hg⟩⟩
+
+-- A refusal changes nothing.
+example {req : Request} {r : Refusal} (h : (exec s req).2 = .refused r) : (exec s req).1 = s :=
+  exec_refused h
+
+end Pool
+
+/-! ## C. Region heap -/
+
+section Heap
+open AllocCore.Heap
+
+variable {s s' : State}
+
+-- The invariant holds at start and survives every call.
+example {cfg : Config} (h : start cfg = .ok s) : s.Invariant ∧ s.config = cfg ∧ s.live = [] :=
+  start_spec h
+example (hs : s.Invariant) (req : Request) :
+    (exec s req).1.Invariant ∧ (exec s req).1.config = s.config := exec_invariant hs req
+
+-- Start succeeds exactly when the reserved slabs fit the region.
+example {cfg : Config} (hv : cfg.Valid) :
+    (∃ s, start cfg = .ok s) ↔
+      ∀ k, BlockTree.demandBytes k cfg.reserve ≤ cfg.region.rootBytes k := start_ok_iff hv
+
+-- Live allocations are pairwise disjoint, not empty, and inside the region.
+example (hs : s.Invariant) :
+    s.live.Pairwise fun a b => a.offset + a.size ≤ b.offset ∨ b.offset + b.size ≤ a.offset :=
+  live_pairwise hs
+example (hs : s.Invariant) {sp : Span} (h : sp ∈ s.live) :
+    0 < sp.size ∧ ∃ r ∈ s.config.region.roots,
+      r.offset ≤ sp.offset ∧ sp.offset + sp.size ≤ r.offset + 2 ^ r.order :=
+  ⟨live_pos h, live_inside hs h⟩
+
+-- An allocation is large enough and aligned, and is the only change to the live
+-- allocations.
+example (hs : s.Invariant) {size align : Nat} {span : Span}
+    (h : alloc s size align = .ok (span, s')) :
+    s'.Invariant ∧ s'.config = s.config ∧ s'.live.Perm (span :: s.live) ∧
+      size ≤ span.size ∧ align ∣ span.offset := alloc_spec hs h
+
+-- The address is aligned too, given the base alignment the configuration states.
+example {cfg : Config} {base size align offset : Nat} {r : Route}
+    (hbase : 2 ^ cfg.alignOrder ∣ base) (hr : route cfg size align = .ok r) (ho : align ∣ offset) :
+    align ∣ base + offset := address_aligned hbase hr ho
+
+-- Free is accepted exactly for the first byte of a live allocation, and removes
+-- exactly that allocation.
+example (hs : s.Invariant) (o : Nat) :
+    (∃ s', free s o = .ok s') ↔ ∃ span ∈ s.live, span.offset = o := free_accepts_iff hs o
+example (hs : s.Invariant) (o : Nat) :
+    match free s o with
+    | .ok s' => s'.Invariant ∧ s'.config = s.config ∧
+        ∃ span, span.offset = o ∧ s.live.Perm (span :: s'.live)
+    | .error r => r = .notLive ∧ ∀ span ∈ s.live, span.offset ≠ o := free_spec hs o
+
+-- A refusal changes nothing.
+example {req : Request} {r : Refusal} (h : (exec s req).2 = .refused r) : (exec s req).1 = s :=
+  exec_refused h
+
+-- A request inside its class budget succeeds.
+example (hs : s.Invariant) {size align c : Nat} (hr : route s.config size align = .ok (.small c))
+    (hb : s.liveInClass c < s.config.budget c) : ∃ span s', alloc s size align = .ok (span, s') :=
+  alloc_within_budget hs hr hb
+
+-- A refusal is true: no slot, and no block for a new slab or for the request.
+example (cfg : Config) (size align : Nat) (r : Refusal) :
+    route cfg size align = .error r ↔
+      (¬ ∃ j ≤ cfg.alignOrder, align = 2 ^ j) ∧ r = .badAlign := route_refuses_iff cfg size align r
+example (hs : s.Invariant) {size align c : Nat} (hr : route s.config size align = .ok (.small c))
+    (r : Refusal) : alloc s size align = .error r ↔
+      (∀ sl ∈ s.slabs, sl.cls = c → sl.pool.freeCount = 0) ∧
+      (¬ ∃ b : Block, b.order = s.config.slabOrder c ∧ s.tree.Available b) ∧ r = .exhausted :=
+  alloc_small_refuses_iff hs hr r
+example (hs : s.Invariant) {size align k : Nat} (hr : route s.config size align = .ok (.large k))
+    (r : Refusal) : alloc s size align = .error r ↔
+      (¬ ∃ b : Block, b.order = k ∧ s.tree.Available b) ∧ r = .exhausted :=
+  alloc_large_refuses_iff hs hr r
+
+-- The usable size is the live allocation's size.
+example (hs : s.Invariant) (o n : Nat) : usableSize s o = .ok n ↔ (⟨o, n⟩ : Span) ∈ s.live :=
+  usableSize_ok_iff hs o n
+
+-- Lean's runtime: sizes 1 to 4096 at 8-byte alignment get exactly the size
+-- rounded up to 8.
+example {size : Nat} {span : Span} (hpos : 0 < size) (hmax : size ≤ 4096)
+    (h : alloc s size 8 = .ok (span, s')) : span.size = (size + 8 - 1) / 8 * 8 :=
+  alloc_small_exact hpos hmax h
+
+end Heap
+
+end AllocCoreAudit

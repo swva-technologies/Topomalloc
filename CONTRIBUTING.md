@@ -19,7 +19,7 @@ cargo xtask gen [--check]   # regenerate / verify the size-class tables (G-table
 cargo xtask test [--kind unit|prop|diff|fuzz|loom|tsan|asan|msan|rseq]
 cargo xtask fmt --check
 cargo xtask lint
-cargo xtask lean      # build the Lean model and run `lake exe check`
+cargo xtask lean      # build the Lean libraries, run `lake exe check` and the AllocCore audit
 cargo xtask bench     # criterion micro-benchmarks (non-gating)
 ```
 

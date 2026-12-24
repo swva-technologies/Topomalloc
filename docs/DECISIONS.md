@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: MIT -->
-# Decision record — D3–D8 (W0-1)
+# Decision record — D3–D9 (W0-1)
 
 This is the ratified record of the open decisions from
 [`planning/plans/README.md`](../planning/plans/README.md) §4.2. Each is closed
@@ -14,6 +14,22 @@ overview (§4.1) and are not repeated.
 | D6 | Arena routing in caches | bound-arena fast path → arena-qualified slots at M4 | **Ratified, deferred to M2** |
 | D7 | Property / fuzz stack | `proptest` + `cargo-fuzz` + a custom differential harness | **Ratified, scaffolded** (W0-7) |
 | D8 | Consuming seLe4n crates | git dep pinned to a SHA + vendored mirror + periodic-bump WU | **Ratified; pin recorded** |
+| D9 | Direction | proved allocator cores for Odo; the Linux allocator is frozen, then retired | **Decided by the maintainer, 2026-12-24** |
+
+## D9 — Proved cores for Odo; the Linux allocator is retired
+
+Odo, a virtual machine monitor for seLe4n, needs a block tree, a slot pool and a
+region heap, each proved. They are written in Lean, compiled to C and linked into
+Rust, so the code that runs is the code that is proved. They live in their own
+Lake library, `AllocCore`, which imports only Lean's core and `Std`; the RSEQ axioms
+of the `TopoMalloc` model must not be reachable from it. The design, order of work
+and open obligations are in [`planning/ALLOC_CORES.md`](../planning/ALLOC_CORES.md).
+
+NUMA routing, Linux RSEQ, fork handling, transparent hugepages, placement learning
+and the seLe4n backend and resource server are frozen: Odo needs none of them. The
+Linux allocator is retired in a separate pull request that tags the last version
+first and keeps the size-class generator and its proofs. Nothing is deleted until
+that pull request is approved.
 
 ## D3 — Build orchestration
 

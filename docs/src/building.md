@@ -19,7 +19,7 @@ cargo xtask ci        # the exact sequence CI runs
 | `xtask test [--kind unit\|prop\|diff\|fuzz\|loom]` | run the test suites |
 | `xtask fmt [--check]` | rustfmt |
 | `xtask lint` | clippy `-D warnings` + SPDX + markdownlint + Lean style |
-| `xtask lean [--check]` | `lake build` + `lake exe check` |
+| `xtask lean [--check]` | `lake build` + `lake exe check` + the `AllocCore` audit |
 | `xtask bench` | criterion micro-benchmarks (non-gating) |
 | `xtask ci` | fmt + gen-check + lint + build matrix + test + Lean |
 

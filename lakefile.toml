@@ -4,7 +4,7 @@
 # lean` run `lake build` and `lake exe check` so "build" is never Rust-only.
 name = "TopoMalloc"
 version = "0.1.0"
-defaultTargets = ["TopoMalloc", "check"]
+defaultTargets = ["TopoMalloc", "check", "AllocCore", "AllocCoreAudit"]
 # All Lean sources live under `lean/` (package-level source directory).
 srcDir = "lean"
 
@@ -17,3 +17,17 @@ name = "TopoMalloc"
 [[lean_exe]]
 name = "check"
 root = "Check"
+
+# The proved allocator cores: a separate library that imports only Lean's own
+# `Init` and `Std`, never the `TopoMalloc` model above, so none of that model's
+# RSEQ axioms can reach it.
+[[lean_lib]]
+name = "AllocCore"
+leanOptions = { autoImplicit = false, relaxedAutoImplicit = false, warningAsError = true, linter.missingDocs = true }
+
+# Building this library checks the one above: which axioms its declarations rest
+# on, what its modules import, and the statement of every promised theorem.
+[[lean_lib]]
+name = "AllocCoreAudit"
+roots = ["AllocCoreAudit.Audit", "AllocCoreAudit.Surface", "AllocCoreAudit.Examples"]
+leanOptions = { autoImplicit = false, relaxedAutoImplicit = false, warningAsError = true, linter.missingDocs = true }

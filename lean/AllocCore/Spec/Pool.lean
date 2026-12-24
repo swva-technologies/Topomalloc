@@ -1,0 +1,249 @@
+-- SPDX-License-Identifier: MIT
+/-!
+# Slot pool: specification
+
+A fixed number of equal slots inside memory the caller already owns. The state
+says which slots are free; the bitmap with summary words that finds the lowest
+free slot quickly belongs to the core, not to its specification.
+
+A pool is one of two kinds:
+
+* a `tagged` pool counts a generation for each slot, so the name of a slot can
+  leave the process as a `Handle` and a stale one is refused. A slot whose
+  generations run out is retired, never reused;
+* a `plain` pool counts nothing and retires nothing. Its slots are named by
+  index alone, and only inside the process, where the Rust face makes the name
+  a non-`Copy` value. The region heap's slabs are plain pools.
+-/
+
+namespace AllocCore.Pool
+
+/-- Most slots a pool may have: an index is 16 bits. -/
+def maxCapacity : Nat := 2 ^ 16
+
+/-- Number of generations a slot has: a generation is 48 bits. -/
+def generations : Nat := 2 ^ 48
+
+/-- Whether the pool counts generations. -/
+inductive Kind where
+  /-- No generations: slots are named only inside the process. -/
+  | plain
+  /-- Generations: handles may leave the process. -/
+  | tagged
+  deriving DecidableEq, Repr
+
+/-- One slot. A `plain` pool's generation stays 0. -/
+inductive Slot where
+  /-- Free; the next holder gets this generation. -/
+  | free (generation : Nat)
+  /-- Held under this generation. -/
+  | live (generation : Nat)
+  /-- Out of generations, never used again. -/
+  | retired
+  deriving DecidableEq, Repr
+
+namespace Slot
+
+/-- The slot can be taken. -/
+def isFree : Slot → Bool
+  | free _ => true
+  | _ => false
+
+/-- The slot is held. -/
+def isLive : Slot → Bool
+  | live _ => true
+  | _ => false
+
+/-- The slot is out of generations. -/
+def isRetired : Slot → Bool
+  | retired => true
+  | _ => false
+
+/-- The slot's generation is in range, and generations and retirement occur only
+in a tagged pool. -/
+def Ok (kind : Kind) : Slot → Prop
+  | free g | live g => g < generations ∧ (kind = .plain → g = 0)
+  | retired => kind = .tagged
+
+end Slot
+
+/-- A slot's name as it may leave the process. -/
+structure Handle where
+  /-- Which slot. -/
+  index : Nat
+  /-- Which holder of it. -/
+  generation : Nat
+  deriving DecidableEq, Repr
+
+/-- The handle fits its 16-bit and 48-bit fields. -/
+def Handle.Fits (h : Handle) : Prop := h.index < maxCapacity ∧ h.generation < generations
+
+/-- The 64-bit form of a handle: index in the low 16 bits. -/
+def Handle.encode (h : Handle) : Nat := h.generation * maxCapacity + h.index
+
+/-- Reads a 64-bit word as a handle. Every word is some handle; whether it names
+a live slot is for the pool to say. -/
+def Handle.decode (w : Nat) : Handle := ⟨w % maxCapacity, w / maxCapacity⟩
+
+/-- The pool's whole state. -/
+structure State where
+  /-- Whether generations are counted. -/
+  kind : Kind
+  /-- The slots, by index. -/
+  slots : List Slot
+  deriving DecidableEq, Repr
+
+/-- Why a call was refused. -/
+inductive Refusal where
+  /-- No slots, or more than an index can name. -/
+  | badConfig
+  /-- No slot is free. -/
+  | exhausted
+  /-- The slot is not held. -/
+  | notLive
+  /-- The handle is not the current name of a live slot. -/
+  | stale
+  /-- The pool is `plain`, so it has no handles. -/
+  | untagged
+  deriving DecidableEq, Repr
+
+/-- A pool with every slot free. -/
+def start (kind : Kind) (capacity : Nat) : Except Refusal State :=
+  if 0 < capacity ∧ capacity ≤ maxCapacity then .ok ⟨kind, .replicate capacity (.free 0)⟩
+  else .error .badConfig
+
+namespace State
+
+/-- Number of slots, fixed at start. -/
+def capacity (s : State) : Nat := s.slots.length
+
+/-- Number of free slots. -/
+def freeCount (s : State) : Nat := s.slots.countP Slot.isFree
+
+/-- Number of held slots. -/
+def liveCount (s : State) : Nat := s.slots.countP Slot.isLive
+
+/-- Number of retired slots. -/
+def retiredCount (s : State) : Nat := s.slots.countP Slot.isRetired
+
+/-- Slot `i` is held. -/
+def Live (s : State) (i : Nat) : Prop := ∃ g, s.slots[i]? = some (.live g)
+
+/-- Slot `i` is held under exactly this handle. -/
+def Holds (s : State) (h : Handle) : Prop := s.slots[h.index]? = some (.live h.generation)
+
+/-- What every reachable state satisfies. -/
+def Invariant (s : State) : Prop :=
+  0 < s.capacity ∧ s.capacity ≤ maxCapacity ∧ ∀ x ∈ s.slots, x.Ok s.kind
+
+end State
+
+/-- What a slot becomes when its holder under generation `g` gives it back. -/
+def Kind.next (kind : Kind) (g : Nat) : Slot :=
+  match kind with
+  | .plain => .free g
+  | .tagged => if g + 1 < generations then .free (g + 1) else .retired
+
+/-- Takes the free slot with the lowest index. -/
+def take (s : State) : Except Refusal (Handle × State) :=
+  match s.slots.findIdx? Slot.isFree with
+  | none => .error .exhausted
+  | some i =>
+    match s.slots[i]? with
+    | some (.free g) => .ok (⟨i, g⟩, { s with slots := s.slots.set i (.live g) })
+    | _ => .error .exhausted
+
+/-- Takes up to `n` slots, lowest first: as many as are free. -/
+def takeUpTo (s : State) : Nat → List Handle × State
+  | 0 => ([], s)
+  | n + 1 =>
+    match take s with
+    | .error _ => ([], s)
+    | .ok (h, s') => let r := takeUpTo s' n; (h :: r.1, r.2)
+
+/-- Takes `min n free` slots in one call. It is refused only when some were
+asked for and none is free. -/
+def takeMany (s : State) (n : Nat) : Except Refusal (List Handle × State) :=
+  if 0 < n ∧ s.freeCount = 0 then .error .exhausted else .ok (takeUpTo s n)
+
+/-- Gives slot `i` back. For the owner inside the process, which holds the slot
+as a value rather than as a handle. -/
+def release (s : State) (i : Nat) : Except Refusal State :=
+  match s.slots[i]? with
+  | some (.live g) => .ok { s with slots := s.slots.set i (s.kind.next g) }
+  | _ => .error .notLive
+
+/-- The slot a handle names, if the handle is current. -/
+def resolve (s : State) (h : Handle) : Except Refusal Nat :=
+  match s.kind with
+  | .plain => .error .untagged
+  | .tagged =>
+    if s.slots[h.index]? = some (.live h.generation) then .ok h.index else .error .stale
+
+/-- Gives back the slot a handle names, if the handle is current. -/
+def releaseHandle (s : State) (h : Handle) : Except Refusal State :=
+  match resolve s h with
+  | .ok i => release s i
+  | .error r => .error r
+
+/-! ## The core's interface -/
+
+/-- A call. -/
+inductive Request where
+  /-- Take one slot. -/
+  | take
+  /-- Take up to `n` slots. -/
+  | takeMany (n : Nat)
+  /-- Give a slot back by index. -/
+  | release (index : Nat)
+  /-- Which slot does this handle name? -/
+  | resolve (h : Handle)
+  /-- Give a slot back by handle. -/
+  | releaseHandle (h : Handle)
+  deriving DecidableEq, Repr
+
+/-- An answer. -/
+inductive Reply where
+  /-- The slots taken. -/
+  | taken (hs : List Handle)
+  /-- The slot named. -/
+  | slot (index : Nat)
+  /-- Done. -/
+  | done
+  /-- Refused. -/
+  | refused (r : Refusal)
+  deriving DecidableEq, Repr
+
+/-- One call. -/
+def exec (s : State) : Request → State × Reply
+  | .take =>
+    match take s with
+    | .ok (h, s') => (s', .taken [h])
+    | .error r => (s, .refused r)
+  | .takeMany n =>
+    match takeMany s n with
+    | .ok (hs, s') => (s', .taken hs)
+    | .error r => (s, .refused r)
+  | .release i =>
+    match release s i with
+    | .ok s' => (s', .done)
+    | .error r => (s, .refused r)
+  | .resolve h =>
+    match resolve s h with
+    | .ok i => (s, .slot i)
+    | .error r => (s, .refused r)
+  | .releaseHandle h =>
+    match releaseHandle s h with
+    | .ok s' => (s', .done)
+    | .error r => (s, .refused r)
+
+/-- Any sequence of calls. -/
+def run (s : State) (reqs : List Request) : State := reqs.foldl (fun s r => (exec s r).1) s
+
+/-- Number of slots given back in a run. -/
+def releases (s : State) : List Request → Nat
+  | [] => 0
+  | r :: rest =>
+    (if (exec s r).2 = .done then 1 else 0) + releases (exec s r).1 rest
+
+end AllocCore.Pool

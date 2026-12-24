@@ -10,6 +10,21 @@ The single-core **and** SMP theorem sets are complete: every §33.4 theorem, eve
 §36.17 bridge family (single-core *and* the SMP/multicore extensions), the §9.4/§9.5
 size-class proofs for the real tuned 32 KiB table, and the §33.7 executable oracle.
 
+## The proved cores for Odo (`AllocCore`, MIT)
+
+A second library, separate from the model below: the block tree, slot pool and
+region heap that Odo will link. It imports only `Init` and `Std`, so the RSEQ axioms
+are not reachable from it. Read `AllocCoreAudit/Surface.lean` first; the design is
+in [`planning/ALLOC_CORES.md`](../planning/ALLOC_CORES.md).
+
+| Path | Charter |
+|------|---------|
+| `AllocCore/Spec/` | executable specifications |
+| `AllocCore/Theorems/` | their proofs |
+| `AllocCoreAudit/` | the statement list, small runs, and the axiom and import audit |
+
+The rest of this file describes the `TopoMalloc` model.
+
 ## Soundness
 
 No `sorry`, no `admit`, no `native_decide`. The only postulated axioms are the four
@@ -111,7 +126,7 @@ gaps — each is a stated modelling choice, not an unproven claim):
 ## Building
 
 ```sh
-cargo xtask lean       # lake build + lake exe check (best-effort if lake absent)
+cargo xtask lean       # lake build + lake exe check + AllocCore audit (best-effort if lake absent)
 lake build && lake exe check
 ```
 
