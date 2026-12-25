@@ -242,6 +242,38 @@ theorem takeUpTo_step : ∀ (n : Nat) (s : State), s.Later (takeUpTo s n).2 ∧
       have h2 := ih s'
       exact ⟨h1.1.trans h2.1, fun hs => h2.2 (h1.2 hs).1⟩
 
+theorem getElem?_releaseAll (s : State) (i : Nat) :
+    (releaseAll s).slots[i]? = (s.slots[i]?).map (Slot.ended s.kind) := by
+  simp [releaseAll]
+
+theorem ended_live (kind : Kind) (g : Nat) : (Slot.live g).ended kind = kind.next g := rfl
+
+theorem ended_ok {kind : Kind} {x : Slot} (h : x.Ok kind) : (x.ended kind).Ok kind := by
+  cases x with
+  | live g =>
+    unfold Slot.ended Kind.next
+    cases kind with
+    | plain => exact h
+    | tagged =>
+      dsimp only
+      split
+      · rename_i hlt; exact ⟨hlt, by simp⟩
+      · rfl
+  | _ => exact h
+
+theorem releaseAll_step (s : State) :
+    s.Later (releaseAll s) ∧ (s.Invariant → (releaseAll s).Invariant) := by
+  refine ⟨⟨rfl, by simp [releaseAll, State.capacity], fun hk i x hx => ?_⟩, fun hs => ?_⟩
+  · refine ⟨x.ended s.kind, by rw [getElem?_releaseAll, hx]; rfl, ?_⟩
+    rw [hk]
+    cases x with
+    | live g => unfold Slot.ended Kind.next; dsimp only; split <;> simp [Slot.Later]
+    | _ => exact Slot.Later.refl _
+  · refine ⟨by simpa [releaseAll, State.capacity] using hs.1,
+      by simpa [releaseAll, State.capacity] using hs.2.1, fun x hx => ?_⟩
+    obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hx
+    exact ended_ok (hs.2.2 y hy)
+
 /-- Any call moves the pool forward in time and keeps the invariant. -/
 theorem exec_step (s : State) (r : Request) :
     s.Later (exec s r).1 ∧ (s.Invariant → (exec s r).1.Invariant) := by
@@ -272,6 +304,7 @@ theorem exec_step (s : State) (r : Request) :
     rcases e : releaseHandle s h with r | s'
     · simpa [exec, e] using State.Later.refl s
     · simpa [exec, e] using release_step (releaseHandle_ok e).2.2
+  | releaseAll => exact releaseAll_step s
 
 theorem run_step (reqs : List Request) : ∀ s : State,
     s.Later (run s reqs) ∧ (s.Invariant → (run s reqs).Invariant) := by
@@ -286,7 +319,9 @@ theorem run_step (reqs : List Request) : ∀ s : State,
 /-- A refused call changes nothing. -/
 theorem exec_refused {s : State} {req : Request} {r : Refusal} (h : (exec s req).2 = .refused r) :
     (exec s req).1 = s := by
-  cases req <;> simp only [exec] at h ⊢ <;> split <;> simp_all
+  cases req with
+  | releaseAll => cases h
+  | _ => simp only [exec] at h ⊢ <;> split <;> simp_all
 
 /-! ## No double hand-out -/
 
@@ -401,6 +436,81 @@ theorem handles_never_repeat {s s₁ s₂ : State} {h h' : Handle} (hk : s.kind 
   cases hx
   simp [Slot.Later] at hl
 
+/-! ## Giving everything back -/
+
+/-- After `releaseAll` no slot is held, every slot that was free or retired is as it
+was, and all that are not retired can be taken. -/
+theorem releaseAll_spec (s : State) :
+    (releaseAll s).kind = s.kind ∧ (releaseAll s).capacity = s.capacity ∧
+      (releaseAll s).liveCount = 0 ∧
+      (releaseAll s).freeCount + (releaseAll s).retiredCount = s.capacity ∧
+      ∀ i, ¬ s.Live i → (releaseAll s).slots[i]? = s.slots[i]? := by
+  have h0 : (releaseAll s).liveCount = 0 := by
+    unfold State.liveCount
+    rw [List.countP_eq_zero]
+    intro x hx
+    obtain ⟨y, -, rfl⟩ := List.mem_map.mp hx
+    cases y with
+    | live g =>
+      rw [ended_live]; unfold Kind.next
+      split
+      · simp [Slot.isLive]
+      · split <;> simp [Slot.isLive]
+    | _ => simp [Slot.ended, Slot.isLive]
+  have hc : (releaseAll s).capacity = s.capacity := by simp [releaseAll, State.capacity]
+  refine ⟨rfl, hc, h0, ?_, fun i hi => ?_⟩
+  · have := counts_conserved (releaseAll s); omega
+  · rw [getElem?_releaseAll]
+    cases hx : s.slots[i]? with
+    | none => rfl
+    | some x =>
+      cases x with
+      | live g => exact absurd ⟨g, hx⟩ hi
+      | _ => rfl
+
+/-- The slot can never again be held under generation `g`. -/
+def Slot.Past (g : Nat) : Slot → Prop
+  | .free g' | .live g' => g < g'
+  | .retired => True
+
+theorem Slot.Past.later {g : Nat} {x y : Slot} (h : x.Past g) (l : x.Later y) : y.Past g := by
+  cases x <;> cases y <;> simp_all [Past, Later] <;> omega
+
+/-- **Every handle ends with `releaseAll`.** However a handle's slot fared since it was
+issued, once everything is given back the handle is refused by every later state. -/
+theorem releaseAll_refuses {s s₁ : State} {h : Handle} (hk : s.kind = .tagged)
+    (e : take s = .ok (h, s₁)) (before after : List Request) :
+    resolve (run (releaseAll (run s₁ before)) after) h = .error .stale ∧
+      releaseHandle (run (releaseAll (run s₁ before)) after) h = .error .stale := by
+  obtain ⟨-, h2, -⟩ := take_exclusive e
+  have hk₁ : s₁.kind = .tagged := (take_step e).1.1.trans hk
+  have l₁ := (run_step before s₁).1
+  obtain ⟨x, hx, lx⟩ := l₁.2.2 hk₁ h.index _ h2
+  have hk₂ : (run s₁ before).kind = .tagged := l₁.1.trans hk₁
+  have l₂ := (run_step after (releaseAll (run s₁ before))).1
+  obtain ⟨y, hy, ly⟩ := l₂.2.2 hk₂ h.index (x.ended .tagged)
+    (by rw [getElem?_releaseAll, hx, hk₂]; rfl)
+  have hp : (x.ended .tagged).Past h.generation := by
+    cases x with
+    | live g =>
+      have : h.generation ≤ g := lx
+      unfold Slot.ended Kind.next
+      dsimp only
+      split
+      · show h.generation < g + 1; omega
+      · trivial
+    | free g => exact lx
+    | retired => trivial
+  have hy' := hp.later ly
+  have hr : resolve (run (releaseAll (run s₁ before)) after) h = .error .stale := by
+    unfold resolve
+    rw [l₂.1.trans hk₂]
+    refine if_neg fun he => ?_
+    rw [hy] at he
+    cases he
+    exact Nat.lt_irrefl _ hy'
+  exact ⟨hr, by unfold releaseHandle; rw [hr]⟩
+
 /-! ## Retirement -/
 
 /-- A plain pool never retires a slot. -/
@@ -465,6 +575,29 @@ theorem release_spent {s s' : State} {i : Nat} (hs : s.Invariant) (e : release s
     · split <;> simp [Slot.spent]; omega
   simp only [State.spent, Slot.spent] at *; omega
 
+theorem releaseAll_spent {s : State} (hs : s.Invariant) :
+    (releaseAll s).spent ≤ s.spent + s.liveCount := by
+  have key : ∀ l : List Slot, (∀ x ∈ l, x.Ok s.kind) →
+      ((l.map (Slot.ended s.kind)).map Slot.spent).sum ≤
+        (l.map Slot.spent).sum + l.countP Slot.isLive := by
+    intro l hl
+    induction l with
+    | nil => simp
+    | cons a l ih =>
+      have h1 := ih fun x hx => hl x (List.mem_cons_of_mem _ hx)
+      have h2 : (a.ended s.kind).spent ≤ a.spent + if a.isLive then 1 else 0 := by
+        cases a with
+        | live g =>
+          have hg := (hl _ (List.mem_cons_self ..)).1
+          rw [ended_live]; unfold Kind.next
+          split
+          · simp [Slot.spent]
+          · split <;> simp [Slot.spent, Slot.isLive]; omega
+        | _ => simp [Slot.ended]
+      simp only [List.map_cons, List.sum_cons, List.countP_cons]
+      omega
+  exact key s.slots hs.2.2
+
 theorem run_spent (reqs : List Request) : ∀ s : State, s.Invariant →
     (run s reqs).spent ≤ s.spent + releases s reqs := by
   induction reqs with
@@ -473,15 +606,16 @@ theorem run_spent (reqs : List Request) : ∀ s : State, s.Invariant →
     intro s hs
     have h1 := ih _ ((exec_step s r).2 hs)
     have h2 : (exec s r).1.spent ≤
-        s.spent + (if (exec s r).2 = .done then 1 else 0) := by
+        s.spent + released s r := by
       cases r with
+      | releaseAll => exact releaseAll_spent hs
       | take =>
         rcases e : take s with r | ⟨h, s'⟩
-        · simp [exec, e]
-        · simp [exec, e, take_spent e]
+        · simp [released, exec, e]
+        · simp [released, exec, e, take_spent e]
       | takeMany n =>
         rcases e : takeMany s n with r | ⟨h, s'⟩
-        · simp [exec, e]
+        · simp [released, exec, e]
         · have e' := e
           unfold takeMany at e'
           split at e'
@@ -489,17 +623,17 @@ theorem run_spent (reqs : List Request) : ∀ s : State, s.Invariant →
           · have := takeUpTo_spent n s
             simp only [Except.ok.injEq] at e'
             rw [e'] at this
-            simp only [exec, e]
+            simp only [released, exec, e]
             exact Nat.le_of_eq this
       | release i =>
         rcases e : release s i with r | s'
-        · simp [exec, e]
-        · simpa [exec, e] using release_spent hs e
-      | resolve h => rcases e : resolve s h with r | i <;> simp [exec, e]
+        · simp [released, exec, e]
+        · simpa [released, exec, e] using release_spent hs e
+      | resolve h => rcases e : resolve s h with r | i <;> simp [released, exec, e]
       | releaseHandle h =>
         rcases e : releaseHandle s h with r | s'
-        · simp [exec, e]
-        · simpa [exec, e] using release_spent hs (releaseHandle_ok e).2.2
+        · simp [released, exec, e]
+        · simpa [released, exec, e] using release_spent hs (releaseHandle_ok e).2.2
     change (run (exec s r).1 rest).spent ≤ s.spent + (_ + releases (exec s r).1 rest)
     omega
 

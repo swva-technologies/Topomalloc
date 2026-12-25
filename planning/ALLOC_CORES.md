@@ -1,9 +1,10 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Proved allocator cores for Odo
 
-**Status (2026-12-24, v0.6.3):** specifications written and every statement below
+**Status (2026-12-25, v0.7.0):** specifications written and every statement below
 proved. All three cores run: each is proved to match its specification and linked into
-Rust. The hand-back to Odo is next. The Linux allocator that this repository used to hold
+Rust. Odo can pin them. Work now is on what Odo's plan needs
+beyond the first brief. The Linux allocator that this repository used to hold
 was retired in 0.5.0 (decision D9).
 
 ## Purpose
@@ -94,6 +95,7 @@ proves from seLe4n's theorems.
 | A live slot is never handed out twice | `take_exclusive`, `handles_never_repeat` |
 | Free plus live plus retired equals capacity | `counts_conserved` |
 | A stale handle is always refused | `stale_refused` |
+| Emptying a pool ends every handle issued before, for ever (not in the brief) | `releaseAll_refuses`, `releaseAll_spec` |
 | `take` refuses only when no slot is free | `take_refuses_iff`, `takeMany_refuses_iff` |
 | A slot retires rather than wrap its generation | `no_retirement_before`, `plain_never_retires` |
 | A handle is 64 bits: 16 of index, 48 of generation | `encode_lt`, `decode_encode` |
@@ -105,10 +107,10 @@ proofs are in `lean/Cada/Refinement/Pool.lean`.
 
 | Fact | Theorem |
 |------|---------|
-| Each call changes the state and answers as the specification does, on every argument | `take_eq`, `takeMany_eq`, `resolve_eq`, `releaseHandle_eq` |
+| Each call changes the state and answers as the specification does, on every argument | `take_eq`, `takeMany_eq`, `resolve_eq`, `releaseHandle_eq`, `releaseAll_eq` |
 | So does any sequence of calls | `run_eq` |
 | Starting works over any large enough memory, for exactly the possible shapes | `start_eq`, `poolWords_valid`, `toNat_poolWords` |
-| A handle given back is refused for ever | `released_handle_stale` |
+| A handle given back is refused for ever, also when everything is given back at once | `released_handle_stale`, `releaseAll_handle_stale` |
 | No access leaves the pool's memory | by type: `Mem.get` and `Mem.set` take the proof |
 | The words always hold a well-formed pool | by type: `Pool.wf` |
 
@@ -126,12 +128,13 @@ is in word 0 (0 done, 1 exhausted, 2 stale) and its answer in word 1.
 | `cada_pool_take_many(pool, most)` | how many; their handles are in the last `batch` words |
 | `cada_pool_resolve(pool, handle)` | the slot's index |
 | `cada_pool_release_handle(pool, handle)` | |
+| `cada_pool_release_all(pool)` | never refused |
 
 **Rust.** `cada_pool::Pool<'a, T>`: `words`, `start`, `take`, `take_many`, `release`,
-`resolve`, `release_handle`. `T` names the pool, so another pool's slot does not fit.
+`resolve`, `release_handle`, `release_all`. `T` names the pool, so another pool's slot does not fit.
 
 **Bookkeeping.** `8 * (21 + capacity + ceil(capacity / 64) + batch)` bytes, all in the
-caller's memory. The compiled core is 2,156 bytes of code and no data.
+caller's memory. The compiled core is 2,320 bytes of code and no data.
 
 | Slots | Batch | Bytes |
 |------:|------:|------:|
@@ -141,7 +144,8 @@ caller's memory. The compiled core is 2,156 bytes of code and no data.
 | 65,536 | 64 | 533,160 |
 
 **Work per call.** `take`, `resolve` and `release_handle` contain no loop.
-`take_many(k)` loops at most `min(k, batch)` times and `start` once per word.
+`take_many(k)` loops at most `min(k, batch)` times, `release_all` once per slot and `start`
+once per word.
 
 **Instructions per call.** Measured by `cargo xtask image` on QEMU's Cortex-A76, on a
 pool of 8,192 slots with the lower half taken, averaged over 1,000 calls (100 for
@@ -154,7 +158,10 @@ Rust. These are instruction counts, not times; nothing has run on the board.
 | `resolve` | 16.0 | 18.0 |
 | `release` | 31.1 | 34.1 |
 | `release`, refused as stale | 17.0 | 21.0 |
-| `take_many`, 32 slots | 1,689.7 | 1,816.1 |
+| `take_many`, 32 slots | 1,689.8 | 1,816.1 |
+| `release_all`, for each slot of the pool | 16.6 | 17.8 |
+
+The `release_all` row is one call divided by 8,192 slots, of which 7,296 were held.
 
 A `take` costs more because the core checks each of the processor's three
 trailing-zero counts instead of trusting it. The other rows are lower because the Rust
@@ -383,7 +390,9 @@ they hold, which the brief did not spell out.
    running pool is tagged only. The running heap keeps its slabs' slots itself, as one bit
    each.
 6. **Handles must not outlive their pool.** A pool started again over the same
-   memory counts from generation 0.
+   memory counts from generation 0. To empty a pool whose handles may still arrive, call
+   `release_all` instead: the generations go on. That needs the pool's memory intact, so a
+   process that lost it must not accept handles it issued before.
 7. **`take_many(k)` may return fewer than `k`.** It returns what is free up to `k`
    and refuses only when nothing is. This was a choice; all-or-nothing is a small
    change. One call also takes no more than the batch limit fixed at start.
@@ -401,7 +410,10 @@ they hold, which the brief did not spell out.
 | 3 | Block tree: the same | done | Y3 |
 | 4 | Region heap: the same | done | Y4 |
 | 5 | Instructions per call on AArch64, beside the same operation in plain Rust | done | |
-| 6 | Hand back to Odo | next | |
+| 6 | Hand back to Odo | done, at commit `fc3292a` | |
+| 7 | Empty a pool in place, keeping old handles refused | done | MM4 |
+| 8 | Block tree: say before any kernel call whether a list of blocks fits | next | MM2.2, MM6.3 |
+| 9 | Block tree: name merges to make in idle time | next | MM2.4, MM6.4 |
 
 Odo's VM2.8 confirmed how a Lean core is linked into Rust; see decision D11.
 

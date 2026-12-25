@@ -155,7 +155,7 @@ fn report<const N: usize>(
 
 /// Measures each call on a pool with its low half taken, so that a take passes
 /// through every level of the index.
-fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<5>> {
+fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<6>> {
     use pool::replay::Subject;
     let mut pool = M::start(memory, CAPACITY, BATCH)?;
     for _ in 0..CAPACITY / 2 {
@@ -174,6 +174,9 @@ fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<5>> 
         pool.take_many(BATCH, &mut |h| given += u64::from(h != 0))?;
     }
     let many = (retired() - start) * 10;
+    let start = retired();
+    pool.release_all();
+    let all = (retired() - start) * CALLS / u64::from(CAPACITY);
     if !good || given != CALLS / 10 * u64::from(BATCH) {
         return None;
     }
@@ -183,6 +186,7 @@ fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<5>> 
         ("release", release.saturating_sub(empty)),
         ("release, refused as stale", stale.saturating_sub(empty)),
         ("take_many, for 32 slots", many),
+        ("release_all, for each slot of the pool", all),
     ])
 }
 

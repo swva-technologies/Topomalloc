@@ -9,7 +9,7 @@ Lean's compiler, the C compiler and the two memory primitives.
 
 The output is decimal numbers. A run is `capacity batch count` and then `count`
 calls. A call is `0 0` for take, `1 n` for take many, `2 handle` for resolve or
-`3 handle` for release, then its answer: a status (0 done, 1 exhausted, 2 stale)
+`3 handle` for release or `4 0` for release all, then its answer: a status (0 done, 1 exhausted, 2 stale)
 and, when that is 0, a handle, or a count and as many handles, or an index, or
 nothing.
 -/
@@ -46,6 +46,11 @@ def pick (g : Gen) : Handle × Gen :=
 
 /-- One call: what to print and the state after. `eager` of 8 calls take. -/
 def call (g : Gen) (eager batch : Nat) : String × Gen :=
+  let (all, g) := draw g 64
+  if all = 0 then
+    ("4 0 0", { g with
+      pool := (exec g.pool .releaseAll).1, held := #[], gone := g.gone ++ g.held })
+  else
   let (k, g) := draw g 8
   if k < eager then
     let (many, g) := draw g 3
