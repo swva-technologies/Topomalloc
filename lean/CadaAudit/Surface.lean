@@ -333,6 +333,22 @@ example (n : Nat) :
     ∀ j, (∀ h ∈ (takeUpTo s n).1, h.index ≠ j) → (takeUpTo s n).2.slots[j]? = s.slots[j]? :=
   takeUpTo_spec n s
 
+-- A run is `n` slots side by side, in one group of 64: all of them or none. They were
+-- free, are held now under the handles returned, and no other slot changed. No run starts
+-- lower.
+example (n i : Nat) : s.FreeRun n i ↔
+    i % 64 + n ≤ 64 ∧ ∀ t < n, (s.slots[i + t]?).any Slot.isFree = true := Iff.rfl
+example {n : Nat} {hs : List Handle} (e : takeRun s n = .ok (hs, s')) :
+    ∃ i, hs.map (·.index) = List.range' i n ∧ i % 64 + n ≤ 64 ∧
+      (∀ h ∈ hs, ¬ s.Live h.index ∧ s'.Holds h) ∧
+      (∀ j, j < i ∨ i + n ≤ j → s'.slots[j]? = s.slots[j]?) ∧ ∀ j < i, ¬ s.FreeRun n j :=
+  takeRun_spec e
+
+-- It is refused exactly when no run may have `n` slots, or no group has such a run.
+example (n : Nat) (r : Refusal) : takeRun s n = .error r ↔
+    (¬ (0 < n ∧ n ≤ 64) ∧ r = .badRun) ∨
+      ((0 < n ∧ n ≤ 64) ∧ (∀ i, ¬ s.FreeRun n i) ∧ r = .exhausted) := takeRun_refuses_iff s n r
+
 -- Free, live and retired slots add up to the capacity.
 example : s.freeCount + s.liveCount + s.retiredCount = s.capacity := counts_conserved s
 
@@ -429,6 +445,8 @@ example (c b f l : UInt64) (s : Storage c b f l) :
 example : Pool.exec p.state .take = ((take p).state, (take p).takeReply) := take_eq p
 example (n : UInt64) : Pool.exec p.state (.takeMany (min n.toNat p.limit)) =
     ((takeMany p n).state, (takeMany p n).takeManyReply) := takeMany_eq p n
+example (n : UInt64) : Pool.exec p.state (.takeRun (if n.toNat ≤ p.limit then n.toNat else 0)) =
+    ((takeRun p n).state, (takeRun p n).takeRunReply) := takeRun_eq p n
 example (h : UInt64) : Pool.exec p.state (.resolve (.decode h.toNat)) =
     ((resolve p h).state, (resolve p h).resolveReply) := resolve_eq p h
 example (h : UInt64) : Pool.exec p.state (.releaseHandle (.decode h.toNat)) =

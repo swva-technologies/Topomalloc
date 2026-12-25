@@ -122,6 +122,49 @@ impl<'a> Direct<'a> {
         Some(most)
     }
 
+    /// Takes `length` slots side by side in one leaf word; their handles are in
+    /// [`Self::batch`]. The error is whether there can be no such run.
+    #[inline(never)]
+    pub(crate) fn take_run(&mut self, length: usize) -> Result<usize, bool> {
+        if length == 0 || length > self.batch.min(64) {
+            return Err(true);
+        }
+        let base = self.leaves() + self.capacity.div_ceil(64);
+        for j in 0..self.capacity.div_ceil(64) {
+            let mut starts = self.memory[self.leaves() + j];
+            let mut found = 1;
+            while starts != 0 && found < length {
+                let more = found.min(length - found);
+                starts &= starts >> more;
+                found += more;
+            }
+            if starts != 0 {
+                let first = j * 64 + lowest(starts);
+                for taken in 0..length {
+                    self.memory[base + taken] = self.issue_at(first + taken);
+                }
+                return Ok(length);
+            }
+        }
+        Err(false)
+    }
+
+    /// Takes slot `i`, which is free.
+    #[inline]
+    fn issue_at(&mut self, i: usize) -> u64 {
+        let leaf = self.leaves() + i / 64;
+        self.memory[leaf] ^= bit(i);
+        if self.memory[leaf] == 0 {
+            self.memory[MIDDLE + i / 4096] ^= bit(i / 64);
+            if self.memory[MIDDLE + i / 4096] == 0 {
+                self.memory[TOP] ^= bit(i / 4096);
+            }
+        }
+        let word = self.memory[SLOTS + i];
+        self.memory[SLOTS + i] = word + 1;
+        (word << 15) | i as u64
+    }
+
     /// The handles of the last batch.
     pub(crate) fn batch(&self) -> &[u64] {
         &self.memory[self.leaves() + self.capacity.div_ceil(64)..]

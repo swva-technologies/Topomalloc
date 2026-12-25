@@ -26,6 +26,9 @@ def maxCapacity : Nat := 2 ^ 16
 /-- Number of generations a slot has: a generation is 48 bits. -/
 def generations : Nat := 2 ^ 48
 
+/-- Slots are searched for runs in groups of this many, the bits of a word. -/
+def groupSize : Nat := 64
+
 /-- Whether the pool counts generations. -/
 inductive Kind where
   /-- No generations: slots are named only inside the process. -/
@@ -111,6 +114,8 @@ inductive Refusal where
   | stale
   /-- The pool is `plain`, so it has no handles. -/
   | untagged
+  /-- A run has 1 slot up to `groupSize`. -/
+  | badRun
   deriving DecidableEq, Repr
 
 /-- A pool with every slot free. Its first holders get generation `first`. -/
@@ -173,6 +178,36 @@ asked for and none is free. -/
 def takeMany (s : State) (n : Nat) : Except Refusal (List Handle × State) :=
   if 0 < n ∧ s.freeCount = 0 then .error .exhausted else .ok (takeUpTo s n)
 
+/-- Takes slot `i`, if it is free. -/
+def takeAt (s : State) (i : Nat) : Except Refusal (Handle × State) :=
+  match s.slots[i]? with
+  | some (.free g) => .ok (⟨i, g⟩, { s with slots := s.slots.set i (.live g) })
+  | _ => .error .exhausted
+
+/-- Takes `n` slots from `i` on, as long as they are free. -/
+def takeFrom (s : State) (i : Nat) : Nat → List Handle × State
+  | 0 => ([], s)
+  | n + 1 =>
+    match takeAt s i with
+    | .error _ => ([], s)
+    | .ok (h, s') => let r := takeFrom s' (i + 1) n; (h :: r.1, r.2)
+
+/-- The `n` slots from `i` on are free and in one group. -/
+def State.FreeRun (s : State) (n i : Nat) : Prop :=
+  i % groupSize + n ≤ groupSize ∧ ∀ t < n, (s.slots[i + t]?).any Slot.isFree = true
+
+instance (s : State) (n i : Nat) : Decidable (s.FreeRun n i) :=
+  inferInstanceAs (Decidable (_ ∧ ∀ t < n, _))
+
+/-- Takes `n` slots with consecutive indices, the lowest that are free in one group. It
+takes all of them or none. -/
+def takeRun (s : State) (n : Nat) : Except Refusal (List Handle × State) :=
+  if 0 < n ∧ n ≤ groupSize then
+    match (List.range s.capacity).find? fun i => decide (s.FreeRun n i) with
+    | none => .error .exhausted
+    | some i => .ok (takeFrom s i n)
+  else .error .badRun
+
 /-- Gives slot `i` back. For the owner inside the process, which holds the slot
 as a value rather than as a handle. -/
 def release (s : State) (i : Nat) : Except Refusal State :=
@@ -212,6 +247,8 @@ inductive Request where
   | take
   /-- Take up to `n` slots. -/
   | takeMany (n : Nat)
+  /-- Take `n` slots with consecutive indices. -/
+  | takeRun (n : Nat)
   /-- Give a slot back by index. -/
   | release (index : Nat)
   /-- Which slot does this handle name? -/
@@ -242,6 +279,10 @@ def exec (s : State) : Request → State × Reply
     | .error r => (s, .refused r)
   | .takeMany n =>
     match takeMany s n with
+    | .ok (hs, s') => (s', .taken hs)
+    | .error r => (s, .refused r)
+  | .takeRun n =>
+    match takeRun s n with
     | .ok (hs, s') => (s', .taken hs)
     | .error r => (s, .refused r)
   | .release i =>

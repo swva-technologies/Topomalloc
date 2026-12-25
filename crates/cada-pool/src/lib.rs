@@ -83,6 +83,8 @@ mod linked {
 
 /// The status word of a call that did what was asked.
 const DONE: u64 = 0;
+/// The status of a run of a length that cannot be.
+const BAD_RUN: u64 = 3;
 
 /// The name of a slot as it may leave the process: 16 bits of index below 48
 /// bits of generation. Any number is a handle; only the pool can say whether it
@@ -153,6 +155,15 @@ impl<T> fmt::Debug for Slot<T> {
 /// Every slot is held or retired.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Exhausted;
+
+/// Why there is no run of slots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunError {
+    /// A run has 1 slot up to 64, and at most the pool's batch limit.
+    Length,
+    /// No group of 64 slots has so many free side by side.
+    Exhausted,
+}
 
 /// The handle does not name a slot that is held now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -280,22 +291,62 @@ impl<'a, T> Pool<'a, T> {
     /// Takes up to `most` slots in one call, lowest first, passes each to `give`,
     /// and returns how many there were. One call takes at most the batch limit the
     /// pool started with. It refuses only when `most` is not 0 and none is free.
-    pub fn take_many(
-        &mut self,
-        most: u32,
-        mut give: impl FnMut(Slot<T>),
-    ) -> Result<usize, Exhausted> {
+    pub fn take_many(&mut self, most: u32, give: impl FnMut(Slot<T>)) -> Result<usize, Exhausted> {
         // SAFETY: as in `take`.
         unsafe { linked::cada_pool_take_many(self.memory.as_mut_ptr(), most.into()) };
         if self.word(0) != DONE {
             return Err(Exhausted);
         }
+        Ok(self.give_batch(give))
+    }
+
+    /// Takes `length` slots with consecutive indices, all or none, and passes each to
+    /// `give`, lowest first.
+    ///
+    /// This is for slots that something else fills in one step, as a kernel call does that
+    /// writes a range. The slots are taken from one group of 64: indices 0 to 63, 64 to
+    /// 127, and so on. A run that would cross from one group to the next is not found. Each
+    /// slot is given back by itself.
+    ///
+    /// Slots taken one at a time come from the lowest free ones and can leave gaps that are
+    /// too short, so a pool that must always have a run needs slots to spare or a pool of its
+    /// own.
+    ///
+    /// This passes over all the groups, so it is not for a hot path.
+    ///
+    /// ```
+    /// # use cada_pool::Pool;
+    /// # let mut memory = [0; 200];
+    /// # let mut pool = Pool::<()>::start(&mut memory, 128, 8).unwrap();
+    /// let single = pool.take().unwrap();
+    /// let mut first = None;
+    /// pool.take_run(4, |slot| {
+    ///     first.get_or_insert(slot.index());
+    /// })
+    /// .unwrap();
+    /// assert_eq!((single.index(), first), (0, Some(1)));
+    /// ```
+    pub fn take_run(&mut self, length: u32, give: impl FnMut(Slot<T>)) -> Result<(), RunError> {
+        // SAFETY: as in `take`.
+        unsafe { linked::cada_pool_take_run(self.memory.as_mut_ptr(), length.into()) };
+        match self.word(0) {
+            DONE => {
+                self.give_batch(give);
+                Ok(())
+            }
+            BAD_RUN => Err(RunError::Length),
+            _ => Err(RunError::Exhausted),
+        }
+    }
+
+    /// Passes on the slots of the last batch and counts them.
+    fn give_batch(&self, mut give: impl FnMut(Slot<T>)) -> usize {
         let taken = usize::try_from(self.word(1)).unwrap_or(usize::MAX);
         let batch = self.memory.get(self.batch_at..).unwrap_or(&[]);
         for &raw in batch.iter().take(taken) {
             give(Slot::new(raw));
         }
-        Ok(taken)
+        taken
     }
 
     /// Gives a slot back. This is refused only if the slot's life already ended
@@ -457,6 +508,48 @@ mod tests {
         assert_eq!(pool.take_many(u32::MAX, |_| ()), Ok(65_536));
         pool.release_all();
         assert_eq!(pool.take().err(), Some(Exhausted));
+    }
+
+    #[test]
+    fn a_run_is_consecutive_and_in_one_group() {
+        let mut memory = [0; 400];
+        let mut pool = Pool::<()>::start(&mut memory, 130, 64).unwrap();
+        let run = |pool: &mut Pool<()>, length| {
+            let mut slots = std::vec::Vec::new();
+            pool.take_run(length, |s| slots.push(s)).map(|()| slots)
+        };
+        let first = |slots: &[Slot<()>]| {
+            assert!(slots.windows(2).all(|w| w[0].index() + 1 == w[1].index()));
+            (slots[0].index(), slots.len())
+        };
+        for length in [0, 65, u32::MAX] {
+            assert_eq!(run(&mut pool, length).err(), Some(RunError::Length));
+        }
+        let a = run(&mut pool, 60).unwrap();
+        assert_eq!(first(&a), (0, 60));
+        // Four slots are left before 64, so a run of five starts there.
+        let b = run(&mut pool, 5).unwrap();
+        assert_eq!(first(&b), (64, 5));
+        let c = run(&mut pool, 4).unwrap();
+        assert_eq!(first(&c), (60, 4));
+        assert_eq!(run(&mut pool, 64).err(), Some(RunError::Exhausted));
+        // The last group has only two.
+        let d = run(&mut pool, 59).unwrap();
+        assert_eq!(first(&d), (69, 59));
+        assert_eq!(run(&mut pool, 3).err(), Some(RunError::Exhausted));
+        assert_eq!(first(&run(&mut pool, 2).unwrap()), (128, 2));
+        assert_eq!(run(&mut pool, 1).err(), Some(RunError::Exhausted));
+        // Slots are given back one by one, and a gap has to be long enough.
+        for slot in a.into_iter().filter(|s| s.index() % 8 != 7) {
+            pool.release(slot).unwrap();
+        }
+        assert_eq!(run(&mut pool, 8).err(), Some(RunError::Exhausted));
+        assert_eq!(first(&run(&mut pool, 7).unwrap()), (0, 7));
+        // A run is no longer than a batch.
+        let mut memory = [0; 100];
+        let mut pool = Pool::<()>::start(&mut memory, 40, 8).unwrap();
+        assert_eq!(run(&mut pool, 9).err(), Some(RunError::Length));
+        assert_eq!(first(&run(&mut pool, 8).unwrap()), (0, 8));
     }
 
     #[test]

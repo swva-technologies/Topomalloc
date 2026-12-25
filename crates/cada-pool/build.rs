@@ -33,6 +33,12 @@ const CALLS: &[Call] = &[
         c: "lean_object *(lean_object *, uint64_t)",
     },
     Call {
+        name: "take_run",
+        module: "PoolRun",
+        rust: "(pool: *mut u64, length: u64) -> *mut u64",
+        c: "lean_object *(lean_object *, uint64_t)",
+    },
+    Call {
         name: "resolve",
         module: "Pool",
         rust: "(pool: *mut u64, handle: u64) -> *mut u64",
@@ -62,6 +68,7 @@ fn main() {
             "Pool",
             "PoolStart",
             "PoolEnd",
+            "PoolRun",
         ],
         borrowed: &[],
         calls: CALLS,

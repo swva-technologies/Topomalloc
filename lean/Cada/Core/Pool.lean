@@ -9,7 +9,7 @@ in the caller's words:
 
 | Words | Content |
 |---|---|
-| `0` | status of the last call: 0 done, 1 exhausted, 2 stale |
+| `0` | status of the last call: 0 done, 1 exhausted, 2 stale, 3 no such run |
 | `1` | its answer: a handle, a slot's index or a count |
 | `2` | the capacity, fixed at start |
 | `3` | fixed at start too: the last generation above 16 bits of the batch limit less one |
@@ -106,28 +106,24 @@ theorem Wf.slot_addr {m : Mem} (h : Wf m) {i : UInt64} (hi : i.toNat < cap m) :
   have := h.index.le; have := h.index.room
   exact ⟨by rw [toNat_addr (by simp) (by omega)]; rfl, by omega⟩
 
-/-- Takes the lowest free slot and writes its handle at `dst`. -/
-@[inline] def issue (m : Mem) (h : Wf m) (hne : m.read 4 ≠ 0) (dst : UInt64)
-    (hd : dst.toNat < m.size) : Mem :=
-  let i := find m h.indexed hne
-  have hi : i.toNat < cap m := (find_spec h.index hne).1
+/-- Takes slot `i`, which is free, and writes its handle at `dst`. -/
+@[inline] def issueAt (m : Mem) (h : Wf m) (i : UInt64) (hi : i.toNat < cap m)
+    (hf : freeWord (m.read (21 + i.toNat)) = true) (dst : UInt64) (hd : dst.toNat < m.size) : Mem :=
   have ha := h.slot_addr hi
-  have hf := (find_spec h.index hne).2.1
   have hs := (dropSlot_spec h.index i hi hf).size
   let s := m.get (21 + i) (by omega)
   let m1 := dropSlot m i (h.hasSlot hi)
   let m2 := m1.set (21 + i) (s + 1) (by simp only [m1, hs]; omega)
   m2.set dst ((s <<< 15) + i) (by simp only [m2, m1, Mem.size_set, hs]; exact hd)
 
-/-- What `issue` leaves behind. -/
+/-- What `issueAt` leaves behind. -/
 structure Issued (m m' : Mem) (i dst : Nat) : Prop where
   /-- Still a pool. -/
   wf : Wf m'
   /-- As large as before. -/
   size : m'.size = m.size
-  /-- The slot was free, and is the lowest that was. -/
-  lowest : i < cap m ∧ freeWord (m.read (21 + i)) = true ∧
-    ∀ j < i, freeWord (m.read (21 + j)) = false
+  /-- The slot was free. -/
+  was : i < cap m ∧ freeWord (m.read (21 + i)) = true
   /-- It is held now, and no other slot changed. -/
   slots : ∀ j < cap m, m'.read (21 + j) = if j = i then m.read (21 + i) + 1 else m.read (21 + j)
   /-- The handle: the generation above 16 bits of index. -/
@@ -135,26 +131,25 @@ structure Issued (m m' : Mem) (i dst : Nat) : Prop where
   /-- Nothing else outside the bitmap changed. -/
   frame : ∀ x, x ≠ dst → (x < 4 ∨ batchAt m ≤ x) → m'.read x = m.read x
 
-theorem issue_spec {m : Mem} (h : Wf m) (hne : m.read 4 ≠ 0) (dst : UInt64)
+theorem issueAt_spec {m : Mem} (h : Wf m) (I : UInt64) (hi : I.toNat < cap m)
+    (hf : freeWord (m.read (21 + I.toNat)) = true) (dst : UInt64)
     (hd : dst.toNat < m.size) (hp : dst.toNat = 1 ∨ batchAt m ≤ dst.toNat) :
-    Issued m (issue m h hne dst hd) (find m h.indexed hne).toNat dst.toNat := by
-  obtain ⟨hi, hf, hlow⟩ := find_spec h.index hne
+    Issued m (issueAt m h I hi hf dst hd) I.toNat dst.toNat := by
   have u := dropSlot_spec h.index _ hi hf
   obtain ⟨ea, hin⟩ := h.slot_addr hi
   have hle := h.index.le
-  generalize hI : find m h.indexed hne = I at *
   have hs := h.slot _ hi
   have hfw : (m.read (21 + I.toNat)).toNat % 2 = 0 ∧ (m.read (21 + I.toNat)).toNat < 2 ^ 49 := by
     simpa [freeWord] using hf
   unfold batchAt at hp
   -- every word of the result
-  have r : ∀ x, (issue m h hne dst hd).read x =
+  have r : ∀ x, (issueAt m h I hi hf dst hd).read x =
       if x = dst.toNat then (m.read (21 + I.toNat) <<< 15) + I
       else if x = 21 + I.toNat then m.read (21 + I.toNat) + 1
       else (dropSlot m I (h.hasSlot hi)).read x := by
     intro x
-    simp only [issue, Mem.read_set, Mem.get_eq, hI, ea]
-  have rs : ∀ j < cap m, (issue m h hne dst hd).read (21 + j) =
+    simp only [issueAt, Mem.read_set, Mem.get_eq, ea]
+  have rs : ∀ j < cap m, (issueAt m h I hi hf dst hd).read (21 + j) =
       if j = I.toNat then m.read (21 + I.toNat) + 1 else m.read (21 + j) := by
     intro j hj
     rw [r, ite_eq_right (by omega)]
@@ -162,23 +157,23 @@ theorem issue_spec {m : Mem} (h : Wf m) (hne : m.read 4 ≠ 0) (dst : UInt64)
     · rw [ite_eq_left (by omega), ite_eq_left e]
     · rw [ite_eq_right (by omega), ite_eq_right e, u.frame _ (by omega) (by omega)]
   have fr : ∀ x, x ≠ dst.toNat → (x < 4 ∨ batchAt m ≤ x) →
-      (issue m h hne dst hd).read x = m.read x := by
+      (issueAt m h I hi hf dst hd).read x = m.read x := by
     intro x h1 h2
     unfold batchAt at h2
     rw [r, ite_eq_right h1, ite_eq_right (by omega), u.frame _ (by omega) (by omega)]
-  have ec : cap (issue m h hne dst hd) = cap m := by
+  have ec : cap (issueAt m h I hi hf dst hd) = cap m := by
     unfold cap; rw [fr 2 (by omega) (.inl (by omega))]
-  have eb : batch (issue m h hne dst hd) = batch m := by
+  have eb : batch (issueAt m h I hi hf dst hd) = batch m := by
     unfold batch; rw [fr 3 (by omega) (.inl (by omega))]
-  have es : (issue m h hne dst hd).size = m.size := by
-    simp only [issue, Mem.size_set, hI]; exact u.size
+  have es : (issueAt m h I hi hf dst hd).size = m.size := by
+    simp only [issueAt, Mem.size_set]; exact u.size
   have odd : (m.read (21 + I.toNat) + 1).toNat = (m.read (21 + I.toNat)).toNat + 1 := by
     rw [UInt64.toNat_add]; simp; omega
-  have eg : lastGen (issue m h hne dst hd) = lastGen m := by
+  have eg : lastGen (issueAt m h I hi hf dst hd) = lastGen m := by
     unfold lastGen; rw [fr 3 (by omega) (.inl (by omega))]
   have := lastGen_lt m
   refine ⟨⟨?_, by rw [eb, ec]; exact h.batch_le, ?_, ?_⟩,
-    es, ⟨hi, hf, hlow⟩, rs, ?_, fr⟩
+    es, ⟨hi, hf⟩, rs, ?_, fr⟩
   · rw [ec]
     refine u.index.frame (by rw [es, u.size]) (fun x hx => ?_) (fun j hj => ?_)
     · unfold InIndex at hx
@@ -201,6 +196,16 @@ theorem issue_spec {m : Mem} (h : Wf m) (hne : m.read 4 ≠ 0) (dst : UInt64)
     have e1 : (m.read (21 + I.toNat) <<< 15).toNat = (m.read (21 + I.toNat)).toNat / 2 * 65536 := by
       simp [Nat.shiftLeft_eq]; omega
     rw [UInt64.toNat_add, e1]; omega
+
+/-- Takes the lowest free slot and writes its handle at `dst`. -/
+@[inline] def issue (m : Mem) (h : Wf m) (hne : m.read 4 ≠ 0) (dst : UInt64)
+    (hd : dst.toNat < m.size) : Mem :=
+  issueAt m h (find m h.indexed hne) (find_spec h.index hne).1 (find_spec h.index hne).2.1 dst hd
+
+theorem issue_spec {m : Mem} (h : Wf m) (hne : m.read 4 ≠ 0) (dst : UInt64)
+    (hd : dst.toNat < m.size) (hp : dst.toNat = 1 ∨ batchAt m ≤ dst.toNat) :
+    Issued m (issue m h hne dst hd) (find m h.indexed hne).toNat dst.toNat :=
+  issueAt_spec h _ _ _ dst hd hp
 
 /-- Takes one slot. -/
 @[export cada_pool_take]
