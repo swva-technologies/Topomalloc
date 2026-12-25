@@ -9,7 +9,8 @@ Lean's compiler, the C compiler and the two memory primitives.
 
 The output is decimal numbers. A run is `capacity batch first last count`, where `first`
 and `last` are the range of generations, and then `count` calls. A call is `0 0` for take, `1 n` for take many, `2 handle` for resolve or
-`3 handle` for release or `4 0` for release all, then its answer: a status (0 done, 1 exhausted, 2 stale)
+`3 handle` for release, `4 0` for release all or `5 n` for a run, then its answer: a status
+(0 done, 1 exhausted, 2 stale, 3 no such run)
 and, when that is 0, a handle, or a count and as many handles, or an index, or
 nothing.
 -/
@@ -54,8 +55,17 @@ def call (g : Gen) (eager batch : Nat) : String × Gen :=
   else
   let (k, g) := draw g 8
   if k < eager then
-    let (many, g) := draw g 3
-    if many = 0 then
+    let (many, g) := draw g 4
+    if many = 3 then
+      let (long, g) := draw g 3
+      let (n, g) := draw g (if long = 0 then 67 else 6)
+      let (s, r) := exec g.pool (.takeRun (if n ≤ batch then n else 0))
+      match r with
+      | .taken hs => (s!"5 {n} 0 {hs.length} {" ".intercalate (hs.map (s!"{·.encode}"))}",
+          { g with pool := s, held := g.held ++ hs.toArray })
+      | .refused .exhausted => (s!"5 {n} 1", { g with pool := s })
+      | _ => (s!"5 {n} 3", { g with pool := s })
+    else if many = 0 then
       let (n, g) := draw g (batch + 3)
       let (s, r) := exec g.pool (.takeMany (min n batch))
       match r with

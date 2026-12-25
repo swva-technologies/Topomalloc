@@ -15,6 +15,7 @@ import Cada.Core.Word
 import Cada.Core.Index
 import Cada.Core.IndexUpdate
 import Cada.Core.Pool
+import Cada.Core.PoolRun
 import Cada.Core.PoolStart
 import Cada.Core.PoolEnd
 import Cada.Core.NodeWord

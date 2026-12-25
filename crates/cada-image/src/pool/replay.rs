@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Replays the specification's vectors. `PoolVectors.lean` states their format.
 
-use cada_pool::{Exhausted, Generations, Handle, Pool, Slot};
+use cada_pool::{Exhausted, Generations, Handle, Pool, RunError, Slot};
 
 use super::direct::Direct;
 use crate::vectors::{Failure, Vectors};
@@ -15,12 +15,19 @@ const FEWEST: usize = 2000;
 /// Words that hold the largest pool in the vectors.
 pub(crate) const WORDS: usize = 70_000;
 
+/// The statuses of a run that is refused.
+const EXHAUSTED: u64 = 1;
+const BAD_RUN: u64 = 3;
+
 /// What to replay against.
 pub(crate) trait Subject {
     /// Takes one slot.
     fn take(&mut self) -> Option<u64>;
     /// Takes up to `most` slots, passes on their handles and counts them.
     fn take_many(&mut self, most: u32, give: &mut dyn FnMut(u64)) -> Option<usize>;
+    /// Takes this many consecutive slots, passes on their handles and counts them. An
+    /// error is the status word of a refusal.
+    fn take_run(&mut self, length: u32, give: &mut dyn FnMut(u64)) -> Result<usize, u64>;
     /// The slot a handle names.
     fn resolve(&mut self, handle: u64) -> Option<u64>;
     /// Gives back the slot a handle names.
@@ -43,6 +50,19 @@ impl Subject for Pool<'_, Replayed> {
                 give(slot.handle().to_raw())
             });
         taken.ok()
+    }
+
+    fn take_run(&mut self, length: u32, give: &mut dyn FnMut(u64)) -> Result<usize, u64> {
+        let mut count = 0;
+        Pool::take_run(self, length, |slot: Slot<Replayed>| {
+            count += 1;
+            give(slot.handle().to_raw());
+        })
+        .map(|()| count)
+        .map_err(|why| match why {
+            RunError::Exhausted => EXHAUSTED,
+            RunError::Length => BAD_RUN,
+        })
     }
 
     fn resolve(&mut self, handle: u64) -> Option<u64> {
@@ -69,6 +89,18 @@ impl Subject for Direct<'_> {
         let taken = Direct::take_many(self, most as usize)?;
         self.batch().iter().take(taken).for_each(|&h| give(h));
         Some(taken)
+    }
+
+    fn take_run(&mut self, length: u32, give: &mut dyn FnMut(u64)) -> Result<usize, u64> {
+        let taken = Direct::take_run(self, length as usize).map_err(|bad| {
+            if bad {
+                BAD_RUN
+            } else {
+                EXHAUSTED
+            }
+        })?;
+        self.batch().iter().take(taken).for_each(|&h| give(h));
+        Ok(taken)
     }
 
     fn resolve(&mut self, handle: u64) -> Option<u64> {
@@ -174,19 +206,29 @@ fn agrees(pool: &mut impl Subject, vectors: &mut Vectors) -> Result<bool, Failur
     };
     Ok(match call {
         0 => pool.take() == answer()?,
-        1 => {
+        1 | 5 => {
             let expected = answer()?;
             let most = u32::try_from(argument).map_err(|_| vectors.malformed())?;
             let mut same = true;
             let mut failure = None;
             let mut given = 0;
-            let taken = pool.take_many(most, &mut |handle| match vectors.next() {
-                Ok(n) => {
-                    same &= n == handle;
-                    given += 1;
+            let mut give = |handle| {
+                // More than were expected are not in the vectors.
+                given += 1;
+                if given <= expected.unwrap_or(0) {
+                    match vectors.next() {
+                        Ok(n) => same &= n == handle,
+                        Err(e) => failure = Some(e),
+                    }
                 }
-                Err(e) => failure = Some(e),
-            });
+            };
+            let taken = if call == 1 {
+                pool.take_many(most, &mut give)
+            } else {
+                let taken = pool.take_run(most, &mut give);
+                same &= taken.err().unwrap_or(0) == status;
+                taken.ok()
+            };
             if let Some(e) = failure {
                 return Err(e);
             }
@@ -218,6 +260,11 @@ mod tests {
         fn take_many(&mut self, most: u32, give: &mut dyn FnMut(u64)) -> Option<usize> {
             let most = if CALL == 1 { most / 2 } else { most };
             Subject::take_many(&mut self.0, most, give)
+        }
+
+        fn take_run(&mut self, length: u32, give: &mut dyn FnMut(u64)) -> Result<usize, u64> {
+            let taken = Subject::take_run(&mut self.0, length, give);
+            taken.map_err(|why| if CALL == 6 { EXHAUSTED } else { why })
         }
 
         fn resolve(&mut self, handle: u64) -> Option<u64> {
@@ -269,6 +316,7 @@ mod tests {
             replay::<WrongMaker<3>>(memory),
             replay::<WrongMaker<4>>(memory),
             replay::<WrongMaker<5>>(memory),
+            replay::<WrongMaker<6>>(memory),
         ] {
             assert!(matches!(result, Err(Failure::Differs(_))), "{result:?}");
         }

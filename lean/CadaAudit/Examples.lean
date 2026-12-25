@@ -108,6 +108,18 @@ def empty : BlockTree.State := ⟨12, [(⟨0, 20⟩, .free)]⟩
 #guard Pool.release ⟨.tagged 9, [.live 9]⟩ 0 = .ok ⟨.tagged 9, [.retired]⟩
 #guard Pool.release ⟨.tagged 9, [.live 8]⟩ 0 = .ok ⟨.tagged 9, [.free 9]⟩
 
+-- A run passes over free slots that are too few, and over the edge of a group.
+#guard
+  match Pool.start (.tagged 9) 128 with
+  | .error _ => false
+  | .ok s =>
+    match Pool.takeMany s 61 with
+    | .error _ => false
+    | .ok (_, s) =>
+      (Pool.takeRun s 4).toOption.map (·.1.map (·.index)) = some [64, 65, 66, 67] &&
+        (Pool.takeRun s 3).toOption.map (·.1.map (·.index)) = some [61, 62, 63] &&
+        (Pool.takeRun s 65).toOption.isNone && (Pool.takeRun s 0).toOption.isNone
+
 -- A pool of generations 5 to 9 knows no handle of one of 0 to 4.
 #guard Pool.start (.tagged 9) 2 5 = .ok ⟨.tagged 9, [.free 5, .free 5]⟩
 #guard Pool.resolve ⟨.tagged 9, [.live 5, .free 5]⟩ ⟨0, 4⟩ = .error .stale

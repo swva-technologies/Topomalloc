@@ -243,6 +243,47 @@ theorem takeUpTo_step : ∀ (n : Nat) (s : State), s.Later (takeUpTo s n).2 ∧
       have h2 := ih s'
       exact ⟨h1.1.trans h2.1, fun hs => h2.2 (h1.2 hs).1⟩
 
+/-- What a successful `takeAt` did. -/
+theorem takeAt_ok {s s' : State} {i : Nat} {h : Handle} (e : takeAt s i = .ok (h, s')) :
+    h.index = i ∧ s.slots[i]? = some (.free h.generation) ∧
+      s' = { s with slots := s.slots.set i (.live h.generation) } := by
+  unfold takeAt at e
+  split at e
+  · rename_i g hg; cases e; exact ⟨rfl, hg, rfl⟩
+  · cases e
+
+theorem takeFrom_step : ∀ (n : Nat) (s : State) (i : Nat), s.Later (takeFrom s i n).2 ∧
+    (s.Invariant → (takeFrom s i n).2.Invariant) := by
+  intro n
+  induction n with
+  | zero => intro s i; exact ⟨State.Later.refl s, id⟩
+  | succ n ih =>
+    intro s i
+    unfold takeFrom
+    split
+    · exact ⟨State.Later.refl s, id⟩
+    · rename_i h s' e
+      obtain ⟨-, h1, rfl⟩ := takeAt_ok e
+      have h2 := ih { s with slots := s.slots.set i (.live h.generation) } (i + 1)
+      refine ⟨(later_set h1 fun _ _ => Nat.le_refl _).trans h2.1, fun hs => h2.2 ?_⟩
+      have hg : h.generation ≤ s.kind.last := hs.2.2.2 _ (List.mem_of_getElem? h1)
+      exact invariant_set hs hg
+
+/-- What a successful `takeRun` did: it took the first run there is. -/
+theorem takeRun_ok {s : State} {n : Nat} {r : List Handle × State} (e : takeRun s n = .ok r) :
+    (0 < n ∧ n ≤ groupSize) ∧ ∃ i, s.FreeRun n i ∧ (∀ j < i, ¬ s.FreeRun n j) ∧
+      r = takeFrom s i n := by
+  unfold takeRun at e
+  split at e
+  · rename_i hn
+    split at e
+    · cases e
+    · rename_i i hi
+      cases e
+      obtain ⟨h1, -, h3⟩ := List.find?_range_eq_some.mp hi
+      exact ⟨hn, i, of_decide_eq_true h1, fun j hj => by simpa using h3 j hj, rfl⟩
+  · cases e
+
 theorem getElem?_releaseAll (s : State) (i : Nat) :
     (releaseAll s).slots[i]? = (s.slots[i]?).map (Slot.ended s.kind) := by
   simp [releaseAll]
@@ -295,6 +336,13 @@ theorem exec_step (s : State) (r : Request) :
         rw [e] at this
         rename_i hn
         simpa [exec, takeMany, hn, e] using this
+  | takeRun n =>
+    rcases e : takeRun s n with r | ⟨hs, s'⟩
+    · simpa [exec, e] using State.Later.refl s
+    · obtain ⟨-, i, -, -, h⟩ := takeRun_ok e
+      have := takeFrom_step n s i
+      rw [← h] at this
+      simpa [exec, e] using this
   | release i =>
     rcases e : release s i with r | s'
     · simpa [exec, e] using State.Later.refl s
@@ -393,6 +441,88 @@ theorem takeMany_refuses_iff (s : State) (n : Nat) (r : Refusal) :
   split
   · rename_i h; simp [h, eq_comm]
   · rename_i h; simp only [reduceCtorEq, false_iff]; exact fun h' => h ⟨h'.1, h'.2.1⟩
+
+/-! ## Runs -/
+
+/-- From a slot on, if the next `n` are free, `takeFrom` takes exactly these. -/
+theorem takeFrom_spec : ∀ (n : Nat) (s : State) (i : Nat),
+    (∀ t < n, (s.slots[i + t]?).any Slot.isFree = true) →
+    (takeFrom s i n).1.map (·.index) = List.range' i n ∧
+    (∀ h ∈ (takeFrom s i n).1, ¬ s.Live h.index ∧ (takeFrom s i n).2.Holds h) ∧
+    ∀ j, j < i ∨ i + n ≤ j → (takeFrom s i n).2.slots[j]? = s.slots[j]? := by
+  intro n
+  induction n with
+  | zero => intro s i _; simp [takeFrom]
+  | succ n ih =>
+    intro s i hf
+    have h0 := hf 0 (by omega)
+    obtain ⟨g, hg⟩ : ∃ g, s.slots[i]? = some (.free g) := by
+      rw [Nat.add_zero] at h0
+      cases hx : s.slots[i]? with
+      | none => simp [hx] at h0
+      | some x => cases x <;> simp [hx, Slot.isFree] at h0 ⊢
+    have ht : takeAt s i = .ok (⟨i, g⟩, { s with slots := s.slots.set i (.live g) }) := by
+      simp [takeAt, hg]
+    have hlt := (List.getElem?_eq_some_iff.mp hg).1
+    obtain ⟨i1, i2, i3⟩ := ih { s with slots := s.slots.set i (.live g) } (i + 1) (by
+      intro t ht
+      have := hf (t + 1) (by omega)
+      rw [show i + (t + 1) = i + 1 + t by omega] at this
+      rw [List.getElem?_set_ne (by omega)]; exact this)
+    unfold takeFrom
+    rw [ht]
+    refine ⟨by simp [i1, List.range'_succ], fun h hh => ?_, fun j hj => ?_⟩
+    · rcases List.mem_cons.mp hh with rfl | hh
+      · refine ⟨fun ⟨g', hg'⟩ => (by rw [hg] at hg'; cases hg'), ?_⟩
+        unfold State.Holds
+        rw [i3 i (by omega)]; simp [hlt]
+      · have hm : h.index ∈ List.range' (i + 1) n := i1 ▸ List.mem_map_of_mem hh
+        have := (List.mem_range'_1.mp hm).1
+        obtain ⟨a, b⟩ := i2 h hh
+        refine ⟨fun ⟨g', hg'⟩ => a ⟨g', ?_⟩, b⟩
+        rw [List.getElem?_set_ne (by omega)]; exact hg'
+    · rw [i3 j (by omega), List.getElem?_set_ne (by omega)]
+
+/-- **A run is consecutive slots, all of them or none.** They were free, are held now
+under the handles returned, are in one group, and no other slot changed. No run there is
+starts lower. -/
+theorem takeRun_spec {s s' : State} {n : Nat} {hs : List Handle}
+    (e : takeRun s n = .ok (hs, s')) :
+    ∃ i, hs.map (·.index) = List.range' i n ∧ i % groupSize + n ≤ groupSize ∧
+      (∀ h ∈ hs, ¬ s.Live h.index ∧ s'.Holds h) ∧
+      (∀ j, j < i ∨ i + n ≤ j → s'.slots[j]? = s.slots[j]?) ∧ ∀ j < i, ¬ s.FreeRun n j := by
+  obtain ⟨-, i, h1, h2, h3⟩ := takeRun_ok e
+  obtain ⟨g1, g2, g3⟩ := takeFrom_spec n s i h1.2
+  rw [← h3] at g1 g2 g3
+  exact ⟨i, g1, h1.1, g2, g3, h2⟩
+
+/-- `takeRun` refuses exactly when no run may have `n` slots, or no group has `n`
+consecutive slots that are free. -/
+theorem takeRun_refuses_iff (s : State) (n : Nat) (r : Refusal) :
+    takeRun s n = .error r ↔ (¬ (0 < n ∧ n ≤ groupSize) ∧ r = .badRun) ∨
+      ((0 < n ∧ n ≤ groupSize) ∧ (∀ i, ¬ s.FreeRun n i) ∧ r = .exhausted) := by
+  unfold takeRun
+  by_cases hn : 0 < n ∧ n ≤ groupSize
+  · rw [ite_eq_left hn]
+    simp only [hn, not_true_eq_false, false_and, true_and, false_or]
+    split
+    · rename_i h
+      rw [List.find?_eq_none] at h
+      have : ∀ i, ¬ s.FreeRun n i := by
+        intro i hi
+        refine h i (List.mem_range.mpr ?_) (decide_eq_true hi)
+        have := hi.2 0 hn.1
+        rw [Nat.add_zero] at this
+        refine Nat.lt_of_not_le fun hle => ?_
+        rw [List.getElem?_eq_none hle] at this
+        cases this
+      simp [this, eq_comm]
+    · rename_i i h
+      have := of_decide_eq_true (List.find?_range_eq_some.mp h).1
+      simp only [reduceCtorEq, false_iff, not_and]
+      exact fun h' => absurd this (h' i)
+  · rw [ite_eq_right hn]
+    simp [hn, eq_comm]
 
 /-! ## Stale handles -/
 
@@ -634,6 +764,22 @@ theorem takeUpTo_spent : ∀ (n : Nat) (s : State), (takeUpTo s n).2.spent = s.s
     · rfl
     · rename_i e; exact (ih _).trans (take_spent e)
 
+theorem takeFrom_spent : ∀ (n : Nat) (s : State) (i : Nat),
+    (takeFrom s i n).2.spent = s.spent := by
+  intro n
+  induction n with
+  | zero => intro s i; rfl
+  | succ n ih =>
+    intro s i
+    unfold takeFrom
+    split
+    · rfl
+    · rename_i h s' e
+      obtain ⟨-, h1, rfl⟩ := takeAt_ok e
+      have := sum_set (Slot.spent s.kind.last) s.slots i _ (.live h.generation) h1
+      rw [ih]
+      simpa [State.spent, Slot.spent] using this
+
 theorem release_spent {s s' : State} {i : Nat} (hs : s.Invariant) (e : release s i = .ok s') :
     s'.spent ≤ s.spent + 1 := by
   obtain ⟨g, hg, rfl⟩ := release_ok e
@@ -700,6 +846,14 @@ theorem run_spent (reqs : List Request) : ∀ s : State, s.Invariant →
             rw [e'] at this
             simp only [released, exec, e]
             exact Nat.le_of_eq this
+      | takeRun n =>
+        rcases e : takeRun s n with r | ⟨hs, s'⟩
+        · simp [released, exec, e]
+        · obtain ⟨-, i, -, -, h⟩ := takeRun_ok e
+          have := takeFrom_spent n s i
+          rw [← h] at this
+          simp only [released, exec, e]
+          exact Nat.le_of_eq this
       | release i =>
         rcases e : release s i with r | s'
         · simp [released, exec, e]

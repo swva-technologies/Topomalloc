@@ -88,7 +88,7 @@ extern "C" fn run() -> ! {
     // SAFETY: `run` is entered once and makes the only reference to the arena.
     let memory = unsafe { &mut *ARENA.0.get() };
     let mut out = Console;
-    let pool = report("pool", [BUDGET; 6], &mut out, || {
+    let pool = report("pool", [BUDGET; 8], &mut out, || {
         let calls = pool::replay::replay::<pool::replay::Linked>(memory)?;
         pool::replay::replay::<pool::replay::Written>(memory)?;
         let costs = [
@@ -171,7 +171,7 @@ fn report<const N: usize>(
 
 /// Measures each call on a pool with its low half taken, so that a take passes
 /// through every level of the index.
-fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<6>> {
+fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<8>> {
     use pool::replay::Subject;
     let mut pool = M::start(memory, CAPACITY, BATCH, (0, (1 << 48) - 1))?;
     for _ in 0..CAPACITY / 2 {
@@ -190,10 +190,23 @@ fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<6>> 
         pool.take_many(BATCH, &mut |h| given += u64::from(h != 0))?;
     }
     let many = (retired() - start) * 10;
+    // Each run is in the first group with a free slot, after those that are full. Then
+    // every run is taken, and the next call passes over all groups in vain.
+    let start = retired();
+    for _ in 0..CALLS / 100 {
+        pool.take_run(16, &mut |h| given += u64::from(h != 0))
+            .ok()?;
+    }
+    let run = (retired() - start) * 100;
+    let groups = u64::from(CAPACITY / 64);
+    while pool.take_run(32, &mut |_| ()).is_ok() {}
+    let start = retired();
+    let none = pool.take_run(32, &mut |_| ()).is_err();
+    let group = (retired() - start) * CALLS / groups;
     let start = retired();
     pool.release_all();
     let all = (retired() - start) * CALLS / u64::from(CAPACITY);
-    if !good || given != CALLS / 10 * u64::from(BATCH) {
+    if !good || !none || given != CALLS / 10 * u64::from(BATCH) + CALLS / 100 * 16 {
         return None;
     }
     Some([
@@ -202,6 +215,8 @@ fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<6>> 
         ("release", release.saturating_sub(empty)),
         ("release, refused as stale", stale.saturating_sub(empty)),
         ("take_many, for 32 slots", many),
+        ("take_run, for 16 slots", run),
+        ("take_run, refused, for each group of 64", group),
         ("release_all, for each slot of the pool", all),
     ])
 }
