@@ -44,12 +44,25 @@ const CALLS: &[Call] = &[
         rust: "(pool: *mut u64, handle: u64) -> *mut u64",
         c: "lean_object *(lean_object *, uint64_t)",
     },
+    Call {
+        name: "release_all",
+        module: "PoolEnd",
+        rust: "(pool: *mut u64) -> *mut u64",
+        c: "lean_object *(lean_object *)",
+    },
 ];
 
 fn main() {
     Core {
         prefix: "cada_pool",
-        modules: &["Word", "Index", "IndexUpdate", "Pool", "PoolStart"],
+        modules: &[
+            "Word",
+            "Index",
+            "IndexUpdate",
+            "Pool",
+            "PoolStart",
+            "PoolEnd",
+        ],
         borrowed: &[],
         calls: CALLS,
     }

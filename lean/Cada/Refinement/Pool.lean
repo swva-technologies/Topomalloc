@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT
 import Cada.Core.PoolStart
+import Cada.Core.PoolEnd
 import Cada.Spec.Pool
 import Cada.Theorems.Pool
 
@@ -9,7 +10,7 @@ import Cada.Theorems.Pool
 `state` reads a pool's words as the specification's state. Each theorem here says
 that running a compiled call and then reading the result is the same as reading
 first and then taking the specification's step: `take_eq`, `takeMany_eq`,
-`resolve_eq`, `releaseHandle_eq` and `start_eq`. `run_eq` carries
+`resolve_eq`, `releaseHandle_eq`, `releaseAll_eq` and `start_eq`. `run_eq` carries
 that through any sequence of calls, so every theorem about the specification's
 runs holds for the memory the compiled code leaves behind.
 -/
@@ -341,6 +342,16 @@ theorem slotOf_live {w : UInt64} {g : Nat} : slotOf w = .live g ↔ w.toNat = 2 
     · split at h <;> cases h
   · intro h; rw [if_pos (by omega)]; congr 1; omega
 
+/-- A held slot's next word stands for the slot the specification makes of it. -/
+theorem slotOf_next {w : UInt64} (hs : w.toNat ≤ 2 ^ 49) (hl : w.toNat % 2 = 1) :
+    slotOf (w + 1) = Cada.Pool.Kind.tagged.next (w.toNat / 2) := by
+  have e : (w + 1).toNat = w.toNat + 1 := by rw [UInt64.toNat_add]; simp; omega
+  unfold slotOf Cada.Pool.Kind.next Cada.Pool.generations
+  rw [e, if_neg (by omega)]
+  by_cases h9 : w.toNat + 1 < 2 ^ 49
+  · rw [if_pos h9, if_pos (by omega)]; congr 1; omega
+  · rw [if_neg h9, if_neg (by omega)]
+
 theorem release_of_returned {m m' : Mem} {i : Nat} (h : Returned m m' i) (hw : Wf m)
     (hi : i < cap m) (hl : (m.read (21 + i)).toNat % 2 = 1) :
     Cada.Pool.release (stateOf m) i = .ok (stateOf m') := by
@@ -349,19 +360,43 @@ theorem release_of_returned {m m' : Mem} {i : Nat} (h : Returned m m' i) (hw : W
   have hslot : (stateOf m).slots[i]? = some (.live ((m.read (21 + i)).toNat / 2)) := by
     rw [getElem?_stateOf, if_pos hi]
     exact congrArg some (slotOf_live.mpr (by omega))
-  have hnew : slotOf (m.read (21 + i) + 1) =
-      Cada.Pool.Kind.tagged.next ((m.read (21 + i)).toNat / 2) := by
-    have e : (m.read (21 + i) + 1).toNat = (m.read (21 + i)).toNat + 1 := by
-      rw [UInt64.toNat_add]; simp; omega
-    unfold slotOf Cada.Pool.Kind.next Cada.Pool.generations
-    rw [e, if_neg (by omega)]
-    by_cases h9 : (m.read (21 + i)).toNat + 1 < 2 ^ 49
-    · rw [if_pos h9, if_pos (by omega)]; congr 1; omega
-    · rw [if_neg h9, if_neg (by omega)]
+  have hnew := slotOf_next hs hl
   unfold Cada.Pool.release
   rw [hslot]
   simp only
   rw [stateOf_set hc h.slots, hnew]; rfl
+
+/-- What `releaseAll` answers. -/
+def Pool.releaseAllReply (p : Pool) : Reply :=
+  if p.lastStatus = 0 then .done else .refused .stale
+
+/-- Giving everything back does what the specification does. -/
+theorem releaseAll_eq (p : Pool) : Cada.Pool.exec p.state .releaseAll =
+    ((releaseAll p).state, (releaseAll p).releaseAllReply) := by
+  have hs := p.wf.index.size_gt
+  have hc : (p.mem.get 2 (by simp; omega)).toNat = cap p.mem := by simp [cap]
+  have k := endFrom_spec p _ 0 hc
+  have e : releaseAll p = (endFrom p _ 0 hc).status 0 := rfl
+  have ec : cap (endFrom p _ 0 hc).mem = cap p.mem := by
+    unfold cap; rw [k.frame 2 (.inl (by omega))]
+  have h : (endFrom p _ 0 hc).state = Cada.Pool.releaseAll p.state := by
+    simp only [Pool.state, stateOf, Cada.Pool.releaseAll, List.map_map, ec]
+    congr 1
+    refine List.map_congr_left fun i hi => ?_
+    have hi := List.mem_range.mp hi
+    show _ = (slotOf (p.mem.read (21 + i))).ended .tagged
+    rw [k.slots i hi]
+    by_cases o : (p.mem.read (21 + i)).toNat % 2 = 1
+    · rw [if_pos ⟨by simp, o⟩, slotOf_next (p.wf.slot i hi) o,
+        slotOf_live.mpr (show _ = 2 * ((p.mem.read (21 + i)).toNat / 2) + 1 by omega)]
+      rfl
+    · rw [if_neg (fun x => o x.2)]
+      unfold slotOf
+      rw [if_neg o]
+      split <;> rfl
+  rw [e]
+  simp only [Cada.Pool.exec, Pool.releaseAllReply, state_status, lastStatus_status,
+    UInt64.toNat_zero, if_true, h]
 
 /-! ## Handles -/
 
@@ -497,6 +532,8 @@ inductive Call where
   | resolve (h : UInt64)
   /-- `cada_pool_release_handle`. -/
   | releaseHandle (h : UInt64)
+  /-- `cada_pool_release_all`. -/
+  | releaseAll
 
 /-- What a call does to the pool. -/
 def Call.run (p : Pool) : Call → Pool
@@ -504,6 +541,7 @@ def Call.run (p : Pool) : Call → Pool
   | .takeMany n => Pool.takeMany p n
   | .resolve h => Pool.resolve p h
   | .releaseHandle h => Pool.releaseHandle p h
+  | .releaseAll => Pool.releaseAll p
 
 /-- What a call answers, read from the pool it leaves. -/
 def Call.reply (p : Pool) : Call → Reply
@@ -511,6 +549,7 @@ def Call.reply (p : Pool) : Call → Reply
   | .takeMany _ => p.takeManyReply
   | .resolve _ => p.resolveReply
   | .releaseHandle _ => p.releaseHandleReply
+  | .releaseAll => p.releaseAllReply
 
 /-- The specification's request for a call, in a pool with this batch limit. -/
 def Call.request (limit : Nat) : Call → Request
@@ -518,6 +557,7 @@ def Call.request (limit : Nat) : Call → Request
   | .takeMany n => .takeMany (min n.toNat limit)
   | .resolve h => .resolve (.decode h.toNat)
   | .releaseHandle h => .releaseHandle (.decode h.toNat)
+  | .releaseAll => .releaseAll
 
 /-- Every call does what the specification says and answers what it answers. -/
 theorem call_eq (p : Pool) (c : Call) :
@@ -527,6 +567,7 @@ theorem call_eq (p : Pool) (c : Call) :
   | takeMany n => exact takeMany_eq p n
   | resolve h => exact resolve_eq p h
   | releaseHandle h => exact releaseHandle_eq p h
+  | releaseAll => exact releaseAll_eq p
 
 /-- No call changes the batch limit. -/
 theorem limit_run (p : Pool) (c : Call) : (c.run p).limit = p.limit := by
@@ -582,6 +623,12 @@ theorem limit_run (p : Pool) (c : Call) : (c.run p).limit = p.limit := by
         rw [h2, toNat_heldWord]; omega
       next => simp
     next => simp
+  | releaseAll =>
+    show (releaseAll p).limit = _
+    unfold releaseAll
+    rw [limit_status]
+    simp only [Pool.limit, batch]
+    rw [(endFrom_spec p _ 0 _).frame 3 (.inl (by omega))]
 
 /-- **The refinement.** After any sequence of calls, the memory stands for the
 state the specification reaches by the same requests. -/
@@ -610,6 +657,22 @@ theorem released_handle_stale (p : Pool) (h : UInt64) (hh : p.state.Holds (.deco
   have h3 := resolve_eq (cs.foldl Call.run (releaseHandle p h)) h
   rw [run_eq, ← h1.1] at h3
   simp only [Cada.Pool.exec, h2.1, Prod.mk.injEq] at h3
+  exact h3.2.symm
+
+/-- So does giving everything back: the compiled code refuses for ever each handle it
+issued before, whatever calls came between and follow. -/
+theorem releaseAll_handle_stale (p : Pool) {h : UInt64} {s : State}
+    (e : Cada.Pool.take p.state = .ok (.decode h.toNat, s)) (before after : List Call) :
+    let q := before.foldl Call.run (take p)
+    (resolve (after.foldl Call.run (releaseAll q)) h).resolveReply = .refused .stale := by
+  intro q
+  have h1 := take_eq p
+  simp only [Cada.Pool.exec, e, Prod.mk.injEq] at h1
+  have h2 := releaseAll_eq q
+  simp only [Cada.Pool.exec, Prod.mk.injEq] at h2
+  have h3 := resolve_eq (after.foldl Call.run (releaseAll q)) h
+  rw [run_eq, ← h2.1, show q.state = _ from run_eq before (take p), ← h1.1] at h3
+  simp only [Cada.Pool.exec, (Cada.Pool.releaseAll_refuses rfl e _ _).1, Prod.mk.injEq] at h3
   exact h3.2.symm
 
 end

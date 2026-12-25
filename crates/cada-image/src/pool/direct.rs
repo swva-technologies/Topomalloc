@@ -128,12 +128,28 @@ impl<'a> Direct<'a> {
     #[inline(never)]
     pub(crate) fn release(&mut self, handle: u64) -> Option<()> {
         let i = self.resolve_inline(handle)?;
+        self.give_back(i);
+        Some(())
+    }
+
+    /// Gives back every held slot.
+    #[inline(never)]
+    pub(crate) fn release_all(&mut self) {
+        for i in 0..self.capacity {
+            if self.memory[SLOTS + i] & 1 != 0 {
+                self.give_back(i);
+            }
+        }
+    }
+
+    /// Gives back slot `i`, which is held.
+    #[inline]
+    fn give_back(&mut self, i: usize) {
         let word = self.memory[SLOTS + i] + 1;
         self.memory[SLOTS + i] = word;
         if word != RETIRED {
             self.raise(i);
         }
-        Some(())
     }
 
     /// [`Self::resolve`], for use inside another call.

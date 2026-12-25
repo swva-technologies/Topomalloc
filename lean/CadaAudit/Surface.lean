@@ -246,6 +246,18 @@ example {s₁ s₂ : State} {h h' : Handle} (hk : s.kind = .tagged) (e : take s 
     (reqs : List Request) (e' : take (run s₁ reqs) = .ok (h', s₂)) : h ≠ h' :=
   handles_never_repeat hk e reqs e'
 
+-- Giving everything back leaves no slot held and touches none that was not. It ends
+-- every handle issued before, for ever, which is how a pool starts again safely.
+example : (releaseAll s).kind = s.kind ∧ (releaseAll s).capacity = s.capacity ∧
+    (releaseAll s).liveCount = 0 ∧
+    (releaseAll s).freeCount + (releaseAll s).retiredCount = s.capacity ∧
+    ∀ i, ¬ s.Live i → (releaseAll s).slots[i]? = s.slots[i]? := releaseAll_spec s
+example {s₁ : State} {h : Handle} (hk : s.kind = .tagged) (e : take s = .ok (h, s₁))
+    (before after : List Request) :
+    resolve (run (releaseAll (run s₁ before)) after) h = .error .stale ∧
+      releaseHandle (run (releaseAll (run s₁ before)) after) h = .error .stale :=
+  releaseAll_refuses hk e before after
+
 -- A slot is out of service only after 2^48 releases, and never in a plain pool.
 example {kind : Kind} {n : Nat} (h : start kind n = .ok s) (reqs : List Request)
     (hr : releases s reqs < 2 ^ 48) : (run s reqs).retiredCount = 0 := no_retirement_before h reqs hr
@@ -290,6 +302,8 @@ example (h : UInt64) : Pool.exec p.state (.resolve (.decode h.toNat)) =
     ((resolve p h).state, (resolve p h).resolveReply) := resolve_eq p h
 example (h : UInt64) : Pool.exec p.state (.releaseHandle (.decode h.toNat)) =
     ((releaseHandle p h).state, (releaseHandle p h).releaseHandleReply) := releaseHandle_eq p h
+example : Pool.exec p.state .releaseAll = ((releaseAll p).state, (releaseAll p).releaseAllReply) :=
+  releaseAll_eq p
 
 -- So does any sequence of them.
 example (cs : List Call) :
@@ -299,6 +313,13 @@ example (cs : List Call) :
 example (h : UInt64) (hh : p.state.Holds (.decode h.toNat)) (cs : List Call) :
     (resolve (cs.foldl Call.run (releaseHandle p h)) h).resolveReply = .refused .stale :=
   released_handle_stale p h hh cs
+
+-- And giving everything back ends each handle issued before it.
+example {h : UInt64} {s : Pool.State} (e : Pool.take p.state = .ok (.decode h.toNat, s))
+    (before after : List Call) :
+    let q := before.foldl Call.run (take p)
+    (resolve (after.foldl Call.run (releaseAll q)) h).resolveReply = .refused .stale :=
+  releaseAll_handle_stale p e before after
 
 end PoolCore
 

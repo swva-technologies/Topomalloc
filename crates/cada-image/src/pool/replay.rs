@@ -25,6 +25,8 @@ pub(crate) trait Subject {
     fn resolve(&mut self, handle: u64) -> Option<u64>;
     /// Gives back the slot a handle names.
     fn release(&mut self, handle: u64) -> Option<()>;
+    /// Gives back every slot.
+    fn release_all(&mut self);
 }
 
 /// The pool's name for its slots.
@@ -52,6 +54,10 @@ impl Subject for Pool<'_, Replayed> {
     fn release(&mut self, handle: u64) -> Option<()> {
         self.release_handle(Handle::from_raw(handle)).ok()
     }
+
+    fn release_all(&mut self) {
+        Pool::release_all(self);
+    }
 }
 
 impl Subject for Direct<'_> {
@@ -71,6 +77,10 @@ impl Subject for Direct<'_> {
 
     fn release(&mut self, handle: u64) -> Option<()> {
         Direct::release(self, handle)
+    }
+
+    fn release_all(&mut self) {
+        Direct::release_all(self);
     }
 }
 
@@ -155,6 +165,10 @@ fn agrees(pool: &mut impl Subject, vectors: &mut Vectors) -> Result<bool, Failur
         }
         2 => pool.resolve(argument) == answer()?,
         3 => pool.release(argument).is_some() == done,
+        4 => {
+            pool.release_all();
+            done
+        }
         _ => return Err(vectors.malformed()),
     })
 }
@@ -186,6 +200,12 @@ mod tests {
             let done = Subject::release(&mut self.0, handle);
             done.or((CALL == 3).then_some(()))
         }
+
+        fn release_all(&mut self) {
+            if CALL != 4 {
+                Subject::release_all(&mut self.0);
+            }
+        }
     }
 
     struct WrongMaker<const CALL: u32>;
@@ -207,6 +227,7 @@ mod tests {
             replay::<WrongMaker<1>>(memory),
             replay::<WrongMaker<2>>(memory),
             replay::<WrongMaker<3>>(memory),
+            replay::<WrongMaker<4>>(memory),
         ] {
             assert!(matches!(result, Err(Failure::Differs(_))), "{result:?}");
         }

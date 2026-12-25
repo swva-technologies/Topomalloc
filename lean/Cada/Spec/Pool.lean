@@ -186,6 +186,17 @@ def releaseHandle (s : State) (h : Handle) : Except Refusal State :=
   | .ok i => release s i
   | .error r => .error r
 
+/-- What a slot becomes when whoever holds it loses it. -/
+def Slot.ended (kind : Kind) : Slot → Slot
+  | .live g => kind.next g
+  | x => x
+
+/-- Gives back every held slot, whoever holds it. This is how a pool starts again
+over its own memory: the generations go on, so in a tagged pool a handle from
+before stays refused. In a plain pool nothing tells an old name from a new one, so
+its owner must first have forgotten every slot. -/
+def releaseAll (s : State) : State := { s with slots := s.slots.map (Slot.ended s.kind) }
+
 /-! ## The core's interface -/
 
 /-- A call. -/
@@ -200,6 +211,8 @@ inductive Request where
   | resolve (h : Handle)
   /-- Give a slot back by handle. -/
   | releaseHandle (h : Handle)
+  /-- Give every held slot back. -/
+  | releaseAll
   deriving DecidableEq, Repr
 
 /-- An answer. -/
@@ -236,14 +249,19 @@ def exec (s : State) : Request → State × Reply
     match releaseHandle s h with
     | .ok s' => (s', .done)
     | .error r => (s, .refused r)
+  | .releaseAll => (releaseAll s, .done)
 
 /-- Any sequence of calls. -/
 def run (s : State) (reqs : List Request) : State := reqs.foldl (fun s r => (exec s r).1) s
 
+/-- Number of slots that one call gives back. -/
+def released (s : State) : Request → Nat
+  | .releaseAll => s.liveCount
+  | r => if (exec s r).2 = .done then 1 else 0
+
 /-- Number of slots given back in a run. -/
 def releases (s : State) : List Request → Nat
   | [] => 0
-  | r :: rest =>
-    (if (exec s r).2 = .done then 1 else 0) + releases (exec s r).1 rest
+  | r :: rest => released s r + releases (exec s r).1 rest
 
 end Cada.Pool

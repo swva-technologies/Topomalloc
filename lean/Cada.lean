@@ -14,6 +14,7 @@ import Cada.Core.Index
 import Cada.Core.IndexUpdate
 import Cada.Core.Pool
 import Cada.Core.PoolStart
+import Cada.Core.PoolEnd
 import Cada.Core.NodeWord
 import Cada.Core.TreeShape
 import Cada.Core.TreeEdit

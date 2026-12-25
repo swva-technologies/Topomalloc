@@ -171,7 +171,8 @@ impl<'a, T> Pool<'a, T> {
     /// Starts a pool with every slot free. What the memory held does not matter.
     ///
     /// A handle from a pool that used this memory before can match a slot of this
-    /// one, because generations start again from 0.
+    /// one, because generations start again from 0. To empty a pool whose handles may
+    /// still be out there, keep it and call [`release_all`](Self::release_all).
     pub fn start(memory: &'a mut [u64], capacity: u32, batch: u32) -> Result<Self, StartError> {
         let words = Self::words(capacity, batch).ok_or(StartError::Shape)?;
         let memory = memory.get_mut(..words).ok_or(StartError::Memory(words))?;
@@ -251,6 +252,29 @@ impl<'a, T> Pool<'a, T> {
         } else {
             Err(Stale)
         }
+    }
+
+    /// Gives back every held slot, whoever holds it, and also those that were dropped
+    /// without being given back. Every [`Slot`] and [`Handle`] from before is refused
+    /// from now on, so this is how to start again when a client goes away.
+    ///
+    /// This passes over all the slots, so it is not for a hot path.
+    ///
+    /// ```
+    /// # use cada_pool::Pool;
+    /// # let mut memory = [0; 100];
+    /// # let mut pool = Pool::<()>::start(&mut memory, 64, 8).unwrap();
+    /// let old = pool.take().unwrap();
+    /// pool.release_all();
+    /// let new = pool.take().unwrap();
+    /// assert_eq!(new.index(), old.index());
+    /// assert!(pool.resolve(old.handle()).is_err());
+    /// assert!(pool.release(old).is_err()); // the new holder keeps the slot
+    /// assert!(pool.resolve(new.handle()).is_ok());
+    /// ```
+    pub fn release_all(&mut self) {
+        // SAFETY: as in `take`.
+        unsafe { linked::cada_pool_release_all(self.memory.as_mut_ptr()) };
     }
 
     /// A word of the pool. Every pool has more than the two the core answers in.
@@ -343,6 +367,23 @@ mod tests {
         assert_eq!(pool.release(slot), Err(Stale));
         assert_eq!(pool.resolve(next.handle()), Ok(0));
         pool.release(next).unwrap();
+    }
+
+    #[test]
+    fn releasing_all_does_not_bring_back_a_retired_slot() {
+        let mut memory = [0; 30];
+        let mut pool = Pool::<()>::start(&mut memory, 2, 1).unwrap();
+        // Slot 0 is about to live its last life.
+        pool.memory[21] = 2 * ((1 << 48) - 1);
+        let last = pool.take().unwrap();
+        pool.release_all();
+        assert_eq!(pool.release(last), Err(Stale));
+        pool.release_all();
+        assert_eq!(pool.take().map(|s| s.index()), Ok(1));
+        assert_eq!(pool.take().err(), Some(Exhausted));
+        // Slot 1 was dropped without being given back.
+        pool.release_all();
+        assert_eq!(pool.take().map(|s| s.index()), Ok(1));
     }
 
     #[test]
