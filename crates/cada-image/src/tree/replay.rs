@@ -49,6 +49,8 @@ pub(crate) trait Subject {
     fn splits(&self, wanted: &[u64; 64]) -> Result<u64, u64>;
     /// How many blocks are divided.
     fn divided(&self) -> u64;
+    /// The most that can ever be divided.
+    fn most_divided(&self) -> u64;
     /// A merge that can be made.
     fn plan_merge(&mut self) -> Option<Step>;
 }
@@ -112,6 +114,10 @@ impl Subject for BlockTree<'_, Replayed> {
 
     fn divided(&self) -> u64 {
         BlockTree::divided(self)
+    }
+
+    fn most_divided(&self) -> u64 {
+        BlockTree::most_divided(self)
     }
 
     fn plan_merge(&mut self) -> Option<Step> {
@@ -178,6 +184,10 @@ impl Subject for Plain<'_> {
 
     fn divided(&self) -> u64 {
         self.0.divided()
+    }
+
+    fn most_divided(&self) -> u64 {
+        self.0.most_divided()
     }
 
     fn plan_merge(&mut self) -> Option<Step> {
@@ -354,6 +364,7 @@ fn agrees<S: Subject>(tree: &mut S, vectors: &mut Vectors) -> Result<bool, Failu
             tree.splits(&wanted) == answer(vectors, Vectors::next)?
         }
         6 => tree.divided() == vectors.next()?,
+        7 => tree.most_divided() == vectors.next()?,
         _ => return Err(vectors.malformed()),
     })
 }
@@ -431,6 +442,10 @@ mod tests {
         fn divided(&self) -> u64 {
             Subject::divided(&self.0) + u64::from(CALL == 8)
         }
+
+        fn most_divided(&self) -> u64 {
+            Subject::most_divided(&self.0) + u64::from(CALL == 9)
+        }
     }
 
     struct WrongMaker<const CALL: u32>;
@@ -470,6 +485,7 @@ mod tests {
             replay::<WrongMaker<6>>(memory),
             replay::<WrongMaker<7>>(memory),
             replay::<WrongMaker<8>>(memory),
+            replay::<WrongMaker<9>>(memory),
         ] {
             assert!(matches!(result, Err(Failure::Differs(_))), "{result:?}");
         }

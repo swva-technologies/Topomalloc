@@ -358,15 +358,12 @@ impl<'a, T> BlockTree<'a, T> {
         unsafe { linked::cada_tree_divided(self.memory.as_ptr()) }
     }
 
-    /// The most blocks that can be divided at one time in a tree over these roots, however
-    /// it is used. `None` if the roots are over the limits.
+    /// The most blocks that can be divided at one time in this tree, however it is used.
+    /// It is fixed when the tree starts, and costs one step for each root.
     #[must_use]
-    pub fn most_divided(min_order: u32, roots: &[Extent]) -> Option<u64> {
-        Self::words(min_order, roots)?;
-        roots.iter().try_fold(0_u64, |most, root| {
-            let levels = root.order.checked_sub(min_order)?;
-            most.checked_add(1_u64.checked_shl(levels)?.checked_sub(1)?)
-        })
+    pub fn most_divided(&self) -> u64 {
+        // SAFETY: as in `divided`.
+        unsafe { linked::cada_tree_most_divided(self.memory.as_ptr()) }
     }
 
     /// A merge that could be made now, or `None` if there is none. It changes nothing;
@@ -648,9 +645,8 @@ mod tests {
         let mut memory = Vec::new();
         let roots = [extent(0, 5), extent(32, 3)];
         let mut tree = started(&mut memory, 0, &roots);
-        assert_eq!(BlockTree::<()>::most_divided(0, &roots), Some(31 + 7));
-        assert_eq!(BlockTree::<()>::most_divided(4, &roots), None);
-        assert_eq!(BlockTree::<()>::most_divided(12, &[]), Some(0));
+        assert_eq!(tree.most_divided(), 31 + 7);
+        assert_eq!(started(&mut Vec::new(), 12, &[]).most_divided(), 0);
         let count = |orders: &[u32]| {
             let mut counts = [0; 64];
             for &order in orders {

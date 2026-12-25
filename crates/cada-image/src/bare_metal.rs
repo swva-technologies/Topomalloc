@@ -121,8 +121,8 @@ extern "C" fn run() -> ! {
 /// The budgets of the block tree's rows. `plan_merge` and the rows for each block pass
 /// over a tree node by node. That loop costs the core more than Rust, and its calls are made
 /// when a domain is created or when nothing else is to do.
-const TREE_BUDGETS: [u64; 14] = {
-    let mut budgets = [BUDGET; 14];
+const TREE_BUDGETS: [u64; 15] = {
+    let mut budgets = [BUDGET; 15];
     budgets[8] = WALK_BUDGET;
     budgets[10] = WALK_BUDGET;
     budgets[12] = WALK_BUDGET;
@@ -223,7 +223,7 @@ fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<8>> 
 
 /// Measures each call on a tree with half of its first root taken in smallest
 /// blocks, so that the walks go to the bottom.
-fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<14>> {
+fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<15>> {
     use tree::replay::Subject;
     const NONE: Extent = Extent {
         offset: 0,
@@ -314,6 +314,9 @@ fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<14>>
     let start = retired();
     let divided = tree.divided();
     let divided_each = (retired() - start) * CALLS / divided.max(1);
+    let mut most = 0;
+    let most_divided = count(pairs, |_| most = tree.most_divided());
+    good &= most >= divided;
     if !good || !planned || !taken || blocks.contains(&NONE) {
         return None;
     }
@@ -333,6 +336,7 @@ fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<14>>
         ("splits, for 3 orders", net(2 * splits)),
         ("splits, for each separate free block", splits_each),
         ("divided, for each divided block", divided_each),
+        ("most_divided, for 4 roots", net(2 * most_divided)),
     ])
 }
 

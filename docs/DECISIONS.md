@@ -77,8 +77,8 @@ without Lean's runtime. The cores here do the same, and keep state as well:
   form Lean turns into C, and refuses four planted functions on every run.
 - An exported function owns its arguments, so one that only reads them would have to
   release them. `cada_tree_fits` reads two memories and changes neither. It has no
-  `@[export]`, so Lean lets it borrow both. `cada_tree_splits` and `cada_tree_divided` are
-  the same. For each, `crates/build/core.rs` gives the symbol that
+  `@[export]`, so Lean lets it borrow both. `cada_tree_splits`, `cada_tree_divided` and
+  `cada_tree_most_divided` are the same. For each, `crates/build/core.rs` gives the symbol that
   Lean chose its C name. The build fails if that symbol or its type changes.
 - From Lean 4.37 the compiler refuses a function that takes an argument no compiled code
   can compute, even one that only a proof reads. So a core takes a proof that some

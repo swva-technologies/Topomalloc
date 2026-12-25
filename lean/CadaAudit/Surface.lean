@@ -278,12 +278,15 @@ example (c : Wanted) {ds : List BlockTree.Demand} (h : Tallies c ds) :
       if fitsAll p c = 0 then .ok () else .error (refusalOf (fitsAll p c).toNat) := fits_eq p c h
 
 -- The same counts give the number of splits, and one more call the number of divided
--- blocks. Both only read.
+-- blocks, and the most that this tree can ever have. All only read.
 example (c : Wanted) {ds : List BlockTree.Demand} (h : Tallies c ds) :
     BlockTree.splits p.state ds =
       if (splitsAll p c).toNat < 2 ^ 63 then .ok (splitsAll p c).toNat
       else .error (refusalOf ((splitsAll p c).toNat - 2 ^ 63)) := splits_eq p c h
 example : (dividedAll p).toNat = p.state.nodes := divided_eq p
+example : (mostDividedAll p).toNat =
+    (p.state.config.roots.map fun r => 2 ^ (r.order - p.state.config.minOrder) - 1).sum :=
+  mostDivided_eq p
 
 -- Every step has a number, and no other number is accepted as another step.
 example (b : Block) : stepOf 0 b = .take b ∧ stepOf 1 b = .split b ∧
