@@ -91,14 +91,14 @@ one, for an offset in that block. -/
   let d := off - getRec m e g 0 hs hg' (by decide)
   if hc : c < 512 then
     let i := d / sizeOf c
-    if hi : i * sizeOf c = d ∧ i < getRow m e c 1 hs hc (by decide) then
+    if hi : i * sizeOf c = d ∧ i < getRow m e c 1 hs (UInt64.lt_iff_toNat_lt.mp hc) (by decide) then
       if slotFree m (slotBase m e g hs) i (by
         obtain ⟨s, r⟩ := h
         obtain ⟨b, h1, h2⟩ := hg
         have ec : c.toNat = (recOf m e.toNat (pageAt m b.offset) 1).toNat := by
           simp only [c, getRec_eq, h2]; rfl
         have hc' : c.toNat < 512 := hc
-        have hi' : i.toNat < (getRow m e c 1 hs hc (by decide)).toNat := hi.2
+        have hi' : i.toNat < (getRow m e c 1 hs (UInt64.lt_iff_toNat_lt.mp hc) (by decide)).toNat := hi.2
         rcases r.owner h1 with ⟨sl, h3, rfl, h5, _⟩ | ⟨_, h5⟩
         · have k := r.slab_slots h3 h2 (ec.trans h5)
           rw [getRow_eq] at hi'
@@ -247,15 +247,17 @@ theorem check_spec {m : Mem} {e : UInt64} {s : State} (r : Repr m e.toNat s) (of
       rw [UInt64.toNat_mul, ei, hsz]
       exact Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.div_mul_le_self ..) (by
         have := off.toNat_lt; omega))
-    have hrow : (getRow m e (getRec m e g 1 hs hgl (by decide)) 1 hs hc (by decide)).toNat =
+    have hrow : (getRow m e (getRec m e g 1 hs hgl (by decide)) 1 hs (UInt64.lt_iff_toNat_lt.mp hc)
+            (by decide)).toNat =
         sl.pool.slots.length := by rw [getRow_eq]; exact k.1
     simp only [m', check]
-    rw [dif_pos hc]
+    rw [dite_eq_left hc]
     split
     next hi =>
       have hi2 : ((off - getRec m e g 0 hs hgl (by decide)) /
         sizeOf (getRec m e g 1 hs hgl (by decide))).toNat <
-          (getRow m e (getRec m e g 1 hs hgl (by decide)) 1 hs hc (by decide)).toNat := hi.2
+          (getRow m e (getRec m e g 1 hs hgl (by decide)) 1 hs (UInt64.lt_iff_toNat_lt.mp hc)
+            (by decide)).toNat := hi.2
       rw [hrow, ei] at hi2
       have hi1 := congrArg UInt64.toNat hi.1
       rw [em, ed] at hi1
@@ -276,17 +278,17 @@ theorem check_spec {m : Mem} {e : UInt64} {s : State} (r : Repr m e.toNat s) (of
       next hfr =>
         rw [hf, decide_eq_true_eq] at hfr
         have hq : ∀ v, Quiet m (m.set 2 v (by simp; omega)) := fun v =>
-          ⟨by simp, fun q hq => by rw [Mem.read_set, if_neg (by simp; omega)]⟩
+          ⟨by simp, fun q hq => by rw [Mem.read_set, ite_eq_right (by simp; omega)]⟩
         have hsame := hs.same (.of_quiet e.toNat (hq ((off - getRec m e g 0 hs hgl (by decide)) /
           sizeOf (getRec m e g 1 hs hgl (by decide)))))
         refine ⟨hq _, .slot sl ?_ hsl ?_ ?_ ?_ ?_⟩
-        · rw [Mem.read_set, if_neg (by decide)]; exact h0
-        · rw [Mem.read_set, if_neg (by decide), hsame.page, h1]; exact hg
-        · rw [Mem.read_set, if_pos (by decide), ei]
+        · rw [Mem.read_set, ite_eq_right (by decide)]; exact h0
+        · rw [Mem.read_set, ite_eq_right (by decide), hsame.page, h1]; exact hg
+        · rw [Mem.read_set, ite_eq_left (by decide), ei]
           exact plain_live k.2.2.1.plain hi2 hfr
-        · rw [Mem.read_set, if_pos (by decide), ei, hi1]
+        · rw [Mem.read_set, ite_eq_left (by decide), ei, hi1]
           have := hh.1; omega
-        · rw [Mem.read_set, if_neg (by decide)]; exact h3
+        · rw [Mem.read_set, ite_eq_right (by decide)]; exact h3
     next hi =>
       refine refuse fun sp hp ho => ?_
       obtain ⟨i, h5, h6⟩ := hsp sp hp ho
@@ -308,7 +310,7 @@ theorem check_spec {m : Mem} {e : UInt64} {s : State} (r : Repr m e.toNat s) (of
     have ed : (off - getRec m e g 0 hs hgl (by decide)).toNat = off.toNat - b.offset := by
       rw [toNat_sub (by rw [UInt64.le_iff_toNat_le, ey]; exact hh.1), ey]
     simp only [m', check]
-    rw [dif_neg hc]
+    rw [dite_eq_right hc]
     split
     next hd =>
       have hd := congrArg UInt64.toNat hd
@@ -334,12 +336,12 @@ theorem find_spec {m : Mem} {e : UInt64} {s : State} (r : Repr m e.toNat s) (off
   unfold find
   simp only
   rcases hq.2 with ⟨h0, b, h1, h2, h3, h4⟩ | ⟨h0, h1⟩
-  · rw [dif_pos (by simpa using h0)]
+  · rw [dite_eq_left (by simpa using h0)]
     have k := check_spec r' off ((locate m e hs off).read 1) (b := b) (by rw [hl.2.1]; exact h1)
       (by rw [hp.page]; exact h3) h2 h0 rfl h4
     simp only [Mem.get_eq, UInt64.reduceToNat]
     exact ⟨hq.1.trans k.1, k.2⟩
-  · rw [dif_neg (by simp [h0])]
+  · rw [dite_eq_right (by simp [h0])]
     refine ⟨hq.1, .none h0 fun sp hsp ho => ?_⟩
     obtain ⟨b, h2, h3, _⟩ := r.span_block hsp
     exact h1 b h2 (ho ▸ h3)

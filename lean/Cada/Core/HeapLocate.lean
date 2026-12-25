@@ -83,18 +83,18 @@ theorem climb_spec {m : Mem} {a j l : UInt64} (h : Room m a.toNat l.toNat)
   induction k using climb.induct (m := m) (a := a) (j := j) (l := l) (h := h) (hj := hj) with
   | case1 k hk0 hk' _ h0 ih =>
     have e : (k + 1).toNat = k.toNat + 1 := by rw [UInt64.toNat_add]; simp; omega
-    rw [climb, dif_pos hk0, if_pos h0]
+    rw [climb, dite_eq_left hk0, ite_eq_left h0]
     refine ih (by omega) fun d hd => ?_
     rcases Nat.eq_or_lt_of_le (Nat.le_of_lt_succ (e ▸ hd)) with h1 | h1
     · rw [h1, ← ha k hk', ← Mem.get_eq]; exact h0
     · exact hb d h1
   | case2 k hk0 hk' _ h0 =>
-    rw [climb, dif_pos hk0, if_neg h0]
+    rw [climb, dite_eq_left hk0, ite_eq_right h0]
     exact ⟨hk, by rw [← ha k hk', ← Mem.get_eq]; exact h0, hb⟩
   | case3 k hk0 =>
     have hk' : ¬ k.toNat < l.toNat := hk0
     have e : k.toNat = l.toNat := by omega
-    rw [climb, dif_neg hk0]
+    rw [climb, dite_eq_right hk0]
     exact ⟨hk, by rw [e]; exact htop, hb⟩
 
 /-- A node's word is never 0. -/
@@ -197,9 +197,9 @@ theorem climb_le {m : Mem} {a j l : UInt64} (h : Room m a.toNat l.toNat)
   induction k using climb.induct (m := m) (a := a) (j := j) (l := l) (h := h) (hj := hj) with
   | case1 k hk0 hk' _ h0 ih =>
     have e : (k + 1).toNat = k.toNat + 1 := by rw [UInt64.toNat_add]; simp; omega
-    rw [climb, dif_pos hk0, if_pos h0]; exact ih (by omega)
-  | case2 k hk0 hk' _ h0 => rw [climb, dif_pos hk0, if_neg h0]; exact hk
-  | case3 k hk0 => rw [climb, dif_neg hk0]; exact hk
+    rw [climb, dite_eq_left hk0, ite_eq_left h0]; exact ih (by omega)
+  | case2 k hk0 hk' _ h0 => rw [climb, dite_eq_left hk0, ite_eq_right h0]; exact hk
+  | case3 k hk0 => rw [climb, dite_eq_right hk0]; exact hk
 
 /-- What `locate` needs to know about root `r`. -/
 theorem root_words {m : Mem} {e : Nat} (h : Space m e) {r off : UInt64} (hr : r.toNat < count m)

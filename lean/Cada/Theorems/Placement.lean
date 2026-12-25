@@ -215,7 +215,7 @@ theorem takeAll_succeeds : ∀ {demands : List Demand} {s : State}, s.Invariant 
     have hroom : bytes s.live < s.config.rootBytes d.order := by
       have h := hfit d.order
       rw [List.filter_eq_self.mpr (by simpa using hfl)] at h
-      simp only [demandBytes, List.filter_cons, Nat.le_refl, decide_true, if_true, List.map_cons,
+      simp only [demandBytes, List.filter_cons, Nat.le_refl, decide_true, ite_true, List.map_cons,
         List.sum_cons] at h
       have := Nat.two_pow_pos d.order
       omega
@@ -236,10 +236,10 @@ theorem takeAll_succeeds : ∀ {demands : List Demand} {s : State}, s.Invariant 
         rw [h4, bytes_perm (h5.filter _)]
         simp only [demandBytes, List.filter_cons, h2] at h ⊢
         by_cases hk : k ≤ d.order
-        · simp only [hk, decide_true, if_true, List.map_cons, List.sum_cons, bytes_cons,
+        · simp only [hk, decide_true, ite_true, List.map_cons, List.sum_cons, bytes_cons,
             Block.size, h2] at h ⊢
           omega
-        · simpa only [hk, decide_false, Bool.false_eq_true, if_false] using h)
+        · simpa only [hk, decide_false, Bool.false_eq_true, ite_false] using h)
     exact ⟨((d, b) :: r.1, r.2), by simp [takeAll, e, hr]⟩
 
 theorem demandBytes_perm {k : Nat} {as bs : List Demand} (h : as.Perm bs) :

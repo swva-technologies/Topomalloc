@@ -46,11 +46,31 @@ def moduleOfPath (root path : System.FilePath) : Name :=
   ((path.withExtension "").components.drop root.components.length).foldl
     (fun n c => .str n c) .anonymous
 
+/-- Every axiom that a proof or definition in `todo` reaches, and every name it cannot
+look up, which is no allowed axiom either. It reads the terms
+themselves, not the lists of axioms that Lean stores beside a compiled module. -/
+partial def axiomsReached (env : Environment) (todo : Array Name) : Array Name := Id.run do
+  let mut todo := todo
+  let mut seen : NameHashSet := {}
+  let mut axioms : Array Name := #[]
+  while !todo.isEmpty do
+    let n := todo.back!
+    todo := todo.pop
+    if seen.contains n then continue
+    seen := seen.insert n
+    let some info := env.find? n
+      | axioms := axioms.push n
+        continue
+    if info matches .axiomInfo _ then axioms := axioms.push n
+    for c in info.getUsedConstantsAsSet do
+      unless seen.contains c do todo := todo.push c
+  return axioms
+
 run_cmd do
   let env ← getEnv
   let names := env.header.moduleNames
   let mut violations : Array String := #[]
-  let mut audited := 0
+  let mut audited : Nat := 0
   -- Modules come after everything they import, so walking backwards meets every
   -- importer before what it imports.
   let mut reached : NameSet := {}
@@ -72,10 +92,16 @@ run_cmd do
         if l > layer then
           violations := violations.push s!"{name} imports {imp.module} from a higher layer"
     mineDecls := mineDecls ++ env.header.moduleData[i]!.constNames
-  -- One traversal shared by all declarations; only if it meets a forbidden axiom
-  -- is each declaration asked on its own, to name the culprits.
-  let (_, found) := ((mineDecls.forM CollectAxioms.collect).run env).run {}
-  let clean := found.axioms.all allowedAxioms.contains
+  -- One traversal shared by all declarations decides. Only if it meets a forbidden
+  -- axiom is Lean asked about each declaration, to name the culprits.
+  let found := axiomsReached env mineDecls
+  let forbidden := found.filter (!allowedAxioms.contains ·)
+  let clean := forbidden.isEmpty
+  for ax in forbidden do
+    violations := violations.push s!"Cada rests on {ax}"
+  -- The cores do use these three, so a walk that misses one did not read the proofs.
+  unless allowedAxioms.all found.contains do
+    violations := violations.push s!"the walk over the proofs met only {found}"
   for decl in mineDecls do
     audited := audited + 1
     if let some (.axiomInfo _) := env.find? decl then

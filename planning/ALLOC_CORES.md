@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Proved allocator cores for Odo
 
-**Status (2026-12-25, v0.8.0):** specifications written and every statement below
+**Status (2026-12-25, v0.8.1):** specifications written and every statement below
 proved. All three cores run: each is proved to match its specification and linked into
 Rust. Odo can pin them. Three calls beyond the first brief are done too, for what
 Odo's plan needs. The Linux allocator that this repository used to hold
@@ -31,9 +31,9 @@ capabilities and every seLe4n system call. Nothing here depends on seLe4n.
   never the `CadaTable` size-class library. License MIT.
 - **Axioms:** `propext`, `Classical.choice`, `Quot.sound`. No `sorry`, `axiom` or
   `native_decide`.
-- **Lean 4.28.0**, the version Odo and seLe4n use. Odo's final plan has one
-  theorem from a VM's isolation down to the kernel, which imports this library
-  beside seLe4n's, so the versions must stay equal.
+- **Lean 4.37.1**, the version seLe4n is moving to, and Odo after it. Odo's final
+  plan has one theorem from a VM's isolation down to the kernel, which imports this
+  library beside seLe4n's, so the versions must stay equal.
 - **Offsets and log2 sizes, never pointers.** Bookkeeping is out of band, in
   memory the caller supplies. Capacities are fixed at start. Exhaustion is an
   explicit error, and no input panics.
@@ -142,7 +142,7 @@ is in word 0 (0 done, 1 exhausted, 2 stale) and its answer in word 1.
 `resolve`, `release_handle`, `release_all`. `T` names the pool, so another pool's slot does not fit.
 
 **Bookkeeping.** `8 * (21 + capacity + ceil(capacity / 64) + batch)` bytes, all in the
-caller's memory. The compiled core is 2,320 bytes of code and no data.
+caller's memory. The compiled core is 2,296 bytes of code and no data.
 
 | Slots | Batch | Bytes |
 |------:|------:|------:|
@@ -166,7 +166,7 @@ Rust. These are instruction counts, not times; nothing has run on the board.
 | `resolve` | 16.0 | 18.0 |
 | `release` | 31.1 | 34.1 |
 | `release`, refused as stale | 17.0 | 21.0 |
-| `take_many`, 32 slots | 1,689.8 | 1,816.1 |
+| `take_many`, 32 slots | 1,755.1 | 1,816.1 |
 | `release_all`, for each slot of the pool | 16.6 | 17.8 |
 
 The `release_all` row is one call divided by 8,192 slots, of which 7,296 were held.
@@ -236,7 +236,7 @@ is refused.
 
 **Bookkeeping.** `8 * (6 + 3 * roots + sum of 2^(levels + 1))` bytes, where a root's
 `levels` is its order less the smallest block's. `place` needs 16 more bytes for each
-block it places. The compiled core is 2,856 bytes of
+block it places. The compiled core is 2,912 bytes of
 code and no data.
 
 | Roots | Smallest block | Bytes |
@@ -262,16 +262,16 @@ from an undivided half and includes the splits.
 
 | Call | Compiled from Lean | Written in Rust |
 |------|-------------------:|----------------:|
-| `plan` | 272.0 | 342.0 |
-| `plan`, for a merge | 219.0 | 391.0 |
-| `commit` of a take | 329.0 | 456.0 |
-| `commit` of a split | 330.0 | 464.0 |
-| `commit` of a merge | 339.0 | 463.0 |
-| `release` | 340.0 | 465.0 |
-| `take`, with a block of its order free | 623.0 | 838.0 |
-| `take`, with the splits it needs | 1,178.3 | 1,596.8 |
-| `plan_merge` | 340.0 | 324.0 |
-| `fits`, for 3 orders | 960.0 | 1,277.0 |
+| `plan` | 267.0 | 342.0 |
+| `plan`, for a merge | 217.0 | 391.0 |
+| `commit` of a take | 332.0 | 455.0 |
+| `commit` of a split | 333.0 | 463.0 |
+| `commit` of a merge | 340.0 | 462.0 |
+| `release` | 343.0 | 465.0 |
+| `take`, with a block of its order free | 621.0 | 837.0 |
+| `take`, with the splits it needs | 1,176.3 | 1,594.8 |
+| `plan_merge` | 323.0 | 324.0 |
+| `fits`, for 3 orders | 959.0 | 1,277.0 |
 | `fits`, for each separate free block | 99.1 | 70.2 |
 
 The last row is one call on a tree with 4,096 smallest blocks free, no two of them side by
@@ -338,13 +338,15 @@ its budget in word `e + 3 + 5c`.
 `Config::words`. `start` asks the caller for a slab order and a budget for each small size.
 The crate depends on `cada-tree`, whose core it calls, and on nothing else.
 
-**For Lean's runtime.** `lean_alloc_small(size)` is `alloc(size, 8)`, `lean_free_small` is
-`free(offset)` and `lean_small_mem_size` is `usable_size(offset)`. Odo turns offsets into
-addresses.
+**For Lean's runtime.** From Lean 4.37, compiled code asks for a small object with
+`lean_alloc_small_object_core(size)`, which is `alloc(size, 8)` and then a store of `size`
+in the object's `m_cs_sz` field, and gives it back with `mi_free(pointer)`, which is
+`free(offset)`. The runtime reads the size from that field, so it does not need
+`usable_size`. Odo turns offsets into addresses.
 
 **Bookkeeping.** With `e` words of tree and pages of `2^p` bytes, the heap needs
 `8 * (e + 2561 + (e / 2) * (5 + 2^(p - 9)))` bytes, the tree's included. The compiled core
-is 4,704 bytes of code and no data, with the parts of the block tree that it calls.
+is 4,848 bytes of code and no data, with the parts of the block tree that it calls.
 
 | Region | Page | Bytes |
 |--------|------|------:|
@@ -368,14 +370,14 @@ make and end no slab. Objects of 2,048 bytes come two to a slab.
 
 | Call | Compiled from Lean | Written in Rust |
 |------|-------------------:|----------------:|
-| `alloc` of 64 bytes, with a slab | 149.2 | 108.4 |
-| `free` of 64 bytes, its slab kept | 188.2 | 182.8 |
-| `usable_size` of 64 bytes | 167.0 | 139.0 |
-| `free`, refused | 147.0 | 123.0 |
-| `alloc` of 2,048 bytes, half need a slab | 724.1 | 860.7 |
-| `free` of 2,048 bytes, half end a slab | 337.0 | 406.5 |
-| `alloc` of 8,192 bytes | 1,077.3 | 1,354.1 |
-| `free` of 8,192 bytes | 418.0 | 504.0 |
+| `alloc` of 64 bytes, with a slab | 148.1 | 108.4 |
+| `free` of 64 bytes, its slab kept | 186.2 | 182.8 |
+| `usable_size` of 64 bytes | 164.0 | 139.0 |
+| `free`, refused | 145.0 | 123.0 |
+| `alloc` of 2,048 bytes, half need a slab | 716.1 | 860.7 |
+| `free` of 2,048 bytes, half end a slab | 336.5 | 406.5 |
+| `alloc` of 8,192 bytes | 1,071.3 | 1,354.1 |
+| `free` of 8,192 bytes | 419.0 | 504.0 |
 
 The core costs more where little work is done: each call finds again where the tree's words
 end, which the Rust version keeps in a field, and answers in memory. CI allows the heap 48

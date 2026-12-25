@@ -58,7 +58,7 @@ theorem regions_spec {m k : Nat} (t : Tree) : ∀ {base o : Nat}, t.WellFormed m
       k ≤ r.order ∧ Within m base o r ∧ ∀ l ∈ t.liveBlocks base o, r.Disjoint l := by
     intro t base o hw hd hf r hr
     unfold regions at hr
-    rw [if_pos hf] at hr
+    rw [ite_eq_left hf] at hr
     split at hr
     · rename_i hk
       obtain rfl := List.mem_singleton.mp hr
@@ -77,7 +77,7 @@ theorem regions_spec {m k : Nat} (t : Tree) : ∀ {base o : Nat}, t.WellFormed m
     by_cases hf : (node l u).isFree = true
     · exact whole _ hw hd hf r hr
     · unfold regions at hr
-      rw [if_neg hf] at hr
+      rw [ite_eq_right hf] at hr
       obtain ⟨ho, hl, hu⟩ := hw
       have hdl := two_pow_dvd_pred hd
       have hdu := dvd_upper hd
@@ -97,7 +97,7 @@ theorem regions_spec {m k : Nat} (t : Tree) : ∀ {base o : Nat}, t.WellFormed m
 theorem regions_disjoint {m k : Nat} (t : Tree) : ∀ {base o : Nat}, t.WellFormed m o →
     2 ^ o ∣ base → (t.regions k base o).Pairwise Block.Disjoint := by
   induction t with
-  | free => intro base o _ _; simp only [regions, isFree, if_true]; split <;> simp
+  | free => intro base o _ _; simp only [regions, isFree, ite_true]; split <;> simp
   | live => intro base o _ _; simp [regions, isFree]
   | node l u ihl ihu =>
     intro base o ⟨_, hl, hu⟩ hd
@@ -121,7 +121,7 @@ theorem regions_cover {m k : Nat} {b : Block} (hk : k ≤ b.order) (t : Tree) :
     have : b.order ≤ o := (Nat.pow_le_pow_iff_right (by omega : 1 < 2)).mp (by omega)
     refine ⟨⟨base, o⟩, ?_, h1, h2⟩
     unfold regions
-    rw [if_pos hf, if_pos (by omega)]; exact List.mem_singleton.mpr rfl
+    rw [ite_eq_left hf, ite_eq_left (by omega)]; exact List.mem_singleton.mpr rfl
   induction t with
   | free => intro base o _ _ _ h1 h2 _; exact whole _ rfl h1 h2
   | live =>
@@ -139,7 +139,7 @@ theorem regions_cover {m k : Nat} {b : Block} (hk : k ≤ b.order) (t : Tree) :
     have hle : b.order ≤ o := (Nat.pow_le_pow_iff_right (by omega : 1 < 2)).mp (by omega)
     rcases Nat.lt_or_ge b.order o with hlt | hge
     · unfold regions
-      rw [if_neg hf]
+      rw [ite_eq_right hf]
       simp only [liveBlocks, List.mem_append] at h3
       rcases aligned_in_half hd hb hlt with hh | hh
       · obtain ⟨r, hr, hi⟩ := ihl hl (two_pow_dvd_pred hd) hb h1 hh fun x hx => h3 x (Or.inl hx)
@@ -357,7 +357,7 @@ theorem fits_rest {s s' : State} (hs : s.Invariant) (hs' : s'.Invariant)
   obtain ⟨h1, h2⟩ := h e (List.mem_cons_of_mem _ he)
   have hle := hd e he
   have := roomBytes_take hs hs' hc ha hl (k := e.order) (by omega)
-  rw [demandBytes_cons, if_pos hle] at h2
+  rw [demandBytes_cons, ite_eq_left hle] at h2
   rw [hb] at this
   exact ⟨by omega, by omega⟩
 
@@ -643,7 +643,7 @@ theorem nextMerge_restores {s : State} (hs : s.Invariant) (hl : s.live = [])
     have := mem_live.mpr ⟨q, hq, hb⟩
     rw [hl] at this; cases this
   unfold start
-  rw [if_pos hs.1]
+  rw [ite_eq_left hs.1]
   obtain ⟨m, rs⟩ := s
   simp only [State.config, List.map_map, Except.ok.injEq, State.mk.injEq, true_and]
   refine (List.map_congr_left fun q hq => ?_).trans (List.map_id rs)

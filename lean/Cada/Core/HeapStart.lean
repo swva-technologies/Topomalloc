@@ -171,12 +171,13 @@ theorem setClass_spec {m : Mem} {e c n r : UInt64} (h : Space m e.toNat) (hc : c
 def setClasses (m : Mem) (e c : UInt64) (h : Space m e.toNat) : Mem :=
   have h4 : 4 < m.size := by have := h.six; have := h.size; omega
   if hc : c < 512 then
-    let o := getRow m e c 0 h hc (by decide)
+    let o := getRow m e c 0 h (UInt64.lt_iff_toNat_lt.mp hc) (by decide)
     if m.get 4 h4 ≤ o ∧ o ≤ 28 then
       let n := single o / sizeOf c
       if n ≠ 0 ∧ n ≤ 65536 then
-        let r := ceilDiv (getRow m e c 2 h hc (by decide)) n
-        setClasses (setClass m e c n r h hc) e (c + 1) (h.low (setClass_spec h hc).1).1
+        let r := ceilDiv (getRow m e c 2 h (UInt64.lt_iff_toNat_lt.mp hc) (by decide)) n
+        setClasses (setClass m e c n r h (UInt64.lt_iff_toNat_lt.mp hc)) e (c + 1)
+          (h.low (setClass_spec h (UInt64.lt_iff_toNat_lt.mp hc)).1).1
       else status m (by omega) 1
     else status m (by omega) 1
   else status m (by omega) 0
@@ -223,7 +224,7 @@ theorem setClasses_spec {m : Mem} {e c : UInt64} (h : Space m e.toNat) :
       · rw [s2 c' h1 h2 0 (by decide), mm]
     have em : setClasses m e c h = setClasses (setClass m e c n r h hc') e (c + 1)
         (h.low s1).1 := by
-      rw [setClasses, dif_pos hc]; exact (if_pos ho).trans (if_pos hn)
+      rw [setClasses, dite_eq_left hc]; exact (ite_eq_left ho).trans (ite_eq_left hn)
     rw [em]
     rw [e1] at ih
     rcases ih with ⟨i1, i2, i5, i3, i4⟩ | ⟨i1, c', h1, i2⟩
@@ -246,7 +247,7 @@ theorem setClasses_spec {m : Mem} {e c : UInt64} (h : Space m e.toNat) :
     have en : n.toNat = 2 ^ (rowOf m e.toNat c.toNat 0).toNat / classSize c.toNat := by
       simp only [n]; rw [UInt64.toNat_div, toNat_single (by omega), toNat_sizeOf hc', eo]
     have em : setClasses m e c h = status m (by omega) 1 := by
-      rw [setClasses, dif_pos hc]; exact (if_pos ho).trans (if_neg hn)
+      rw [setClasses, dite_eq_left hc]; exact (ite_eq_left ho).trans (ite_eq_right hn)
     rw [em]
     refine .inr ⟨read_status .., _, hc', fun x => hn ⟨fun h0 => ?_, ?_⟩⟩
     · have := x.2.1; rw [← en, h0] at this; exact absurd this (by decide)
@@ -255,14 +256,14 @@ theorem setClasses_spec {m : Mem} {e c : UInt64} (h : Space m e.toNat) :
     have hc' : c.toNat < 512 := hc
     have eo : o.toNat = (rowOf m e.toNat c.toNat 0).toNat := by simp only [o, getRow_eq]; rfl
     have em : setClasses m e c h = status m (by omega) 1 := by
-      rw [setClasses, dif_pos hc]; exact if_neg ho
+      rw [setClasses, dite_eq_left hc]; exact ite_eq_right ho
     rw [em]
     refine .inr ⟨read_status .., _, hc', fun x => ho ⟨?_, ?_⟩⟩
     · rw [Mem.get_eq]; have := x.1; rw [← eo] at this; exact this
     · have := order_small hc' x.2.2; rw [← eo] at this; exact this
   | case4 m c h h4 hc =>
     have hc' : ¬ c.toNat < 512 := hc
-    have em : setClasses m e c h = status m (by omega) 0 := by rw [setClasses, dif_neg hc]
+    have em : setClasses m e c h = status m (by omega) 0 := by rw [setClasses, dite_eq_right hc]
     have hq := status_quiet (m := m) (by omega) 0
     rw [em]
     refine .inl ⟨read_status .., .of_quiet _ hq,
@@ -273,16 +274,16 @@ theorem setClasses_size {m : Mem} {e c : UInt64} (h : Space m e.toNat) :
     (setClasses m e c h).size = m.size := by
   induction m, c, h using setClasses.induct (e := e) with
   | case1 m c h h4 hc o ho n hn r ih =>
-    rw [setClasses, dif_pos hc]
-    refine (congrArg Mem.size ((if_pos ho).trans (if_pos hn))).trans (ih.trans ?_)
+    rw [setClasses, dite_eq_left hc]
+    refine (congrArg Mem.size ((ite_eq_left ho).trans (ite_eq_left hn))).trans (ih.trans ?_)
     exact (setClass_spec h hc).1.size
   | case2 m c h h4 hc o ho n hn =>
-    rw [setClasses, dif_pos hc]
-    exact (congrArg Mem.size ((if_pos ho).trans (if_neg hn))).trans (status_quiet _ 1).1
+    rw [setClasses, dite_eq_left hc]
+    exact (congrArg Mem.size ((ite_eq_left ho).trans (ite_eq_right hn))).trans (status_quiet _ 1).1
   | case3 m c h h4 hc o ho =>
-    rw [setClasses, dif_pos hc]
-    exact (congrArg Mem.size (if_neg ho)).trans (status_quiet _ 1).1
-  | case4 m c h h4 hc => rw [setClasses, dif_neg hc]; exact (status_quiet _ 0).1
+    rw [setClasses, dite_eq_left hc]
+    exact (congrArg Mem.size (ite_eq_right ho)).trans (status_quiet _ 1).1
+  | case4 m c h h4 hc => rw [setClasses, dite_eq_right hc]; exact (status_quiet _ 0).1
 
 /-! ## The pages -/
 
@@ -316,7 +317,7 @@ theorem clearLinks_spec {m : Mem} {e g n : UInt64} (h : Space m e.toNat)
     obtain ⟨b1, b2, b3, _⟩ := setRec_spec h1 hg' (f := 4) (by decide) 0
     obtain ⟨i1, i2, i3⟩ := ih
     have em : clearLinks m e g n h hn = clearLinks m2 e (g + 1) n (h1.low b1).1 hn := by
-      rw [clearLinks, dif_pos hg]
+      rw [clearLinks, dite_eq_left hg]
     rw [em]
     refine ⟨(a1.trans b1).trans i1, fun c f hc hf => ?_, fun x hx => ?_⟩
     · rw [i2 c f hc hf]; exact (b2 c f hc hf).trans (a2 c f hc hf)
@@ -324,31 +325,33 @@ theorem clearLinks_spec {m : Mem} {e g n : UInt64} (h : Space m e.toNat)
       rw [j1, j2, e1]
       have k3 : recOf m2 e.toNat x 3 = if x = g.toNat then 0 else recOf m e.toNat x 3 := by
         show recOf (setRec ..) _ _ _ = _
-        rw [b3 x 3 (by decide), if_neg (by simp)]
+        rw [b3 x 3 (by decide), ite_eq_right (by simp)]
         show recOf (setRec ..) _ _ _ = _
         rw [a3 x 3 (by decide)]; simp
       have k4 : recOf m2 e.toNat x 4 = if x = g.toNat then 0 else recOf m e.toNat x 4 := by
         show recOf (setRec ..) _ _ _ = _
         rw [b3 x 4 (by decide)]
         by_cases hx : x = g.toNat
-        · rw [if_pos ⟨hx, rfl⟩, if_pos hx]
-        · rw [if_neg (fun h => hx h.1), if_neg hx]
+        · rw [ite_eq_left ⟨hx, rfl⟩, ite_eq_left hx]
+        · rw [ite_eq_right (fun h => hx h.1), ite_eq_right hx]
           show recOf (setRec ..) _ _ _ = _
-          rw [a3 x 4 (by decide), if_neg (by simp)]
+          rw [a3 x 4 (by decide), ite_eq_right (by simp)]
       rw [k3, k4]
       by_cases h5 : g.toNat ≤ x
       · by_cases h6 : x = g.toNat
         · simp [h6]
-        · rw [if_pos (by omega), if_pos h5, if_pos (by omega), if_pos h5]; exact ⟨rfl, rfl⟩
-      · rw [if_neg (by omega), if_neg h5, if_neg (by omega), if_neg h5, if_neg (by omega),
-          if_neg (by omega)]
+        · rw [ite_eq_left (by omega), ite_eq_left h5, ite_eq_left (by omega),
+            ite_eq_left h5]; exact ⟨rfl, rfl⟩
+      · rw [ite_eq_right (by omega), ite_eq_right h5, ite_eq_right (by omega), ite_eq_right h5,
+          ite_eq_right (by omega),
+          ite_eq_right (by omega)]
         exact ⟨rfl, rfl⟩
   | case2 m g h hg =>
     have hg2 : ¬ g.toNat < n.toNat := hg
-    have em : clearLinks m e g n h hn = m := by rw [clearLinks, dif_neg hg]
+    have em : clearLinks m e g n h hn = m := by rw [clearLinks, dite_eq_right hg]
     rw [em]
     exact ⟨.refl .., fun _ _ _ _ => rfl, fun x hx => by
-      rw [if_neg (by omega), if_neg (by omega)]; exact ⟨rfl, rfl⟩⟩
+      rw [ite_eq_right (by omega), ite_eq_right (by omega)]; exact ⟨rfl, rfl⟩⟩
 
 /-! ## An empty heap -/
 
@@ -382,7 +385,7 @@ theorem setAlign_spec {m : Mem} {e ao : UInt64} (h : Space m e.toNat) :
   have hd : Demands m e.toNat 0 := ⟨by omega, e.toNat_lt, ht.1, ht.2⟩
   obtain ⟨w1, w2, w3⟩ := h.tree.write hd e ao (Nat.le_refl _) (by omega)
   have hr : ∀ q, q ≠ e.toNat → m'.read q = m.read q := by
-    intro q hq; simp only [m', setAlign]; rw [Mem.read_set, if_neg hq]
+    intro q hq; simp only [m', setAlign]; rw [Mem.read_set, ite_eq_right hq]
   have hm : minOf m' = minOf m := by unfold minOf; rw [hr 4 (by have := h.six; omega)]
   have hz : m'.size = m.size := by simp [m', setAlign]
   refine ⟨⟨w1, ?_, by rw [hm]; exact h.page, by rw [hm, hz]; exact hs, by rw [hz]; exact h.word⟩,
@@ -445,7 +448,7 @@ theorem emptyHeap_spec {m : Mem} {e ao : UInt64} (h : Space m e.toNat)
       have hlinks : ∀ x < e.toNat / 2, nextOf m' e.toNat x = 0 ∧ prevOf m' e.toNat x = 0 := by
         intro x hx
         obtain ⟨t3, t4⟩ := b3 x (by rw [half_eq]; exact hx)
-        rw [if_pos (by simp)] at t3 t4
+        rw [ite_eq_left (by simp)] at t3 t4
         unfold nextOf prevOf recOf
         rw [s5 _ (by omega), s5 _ (by omega)]
         exact ⟨congrArg _ t4, congrArg _ t3⟩

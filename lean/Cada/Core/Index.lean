@@ -150,34 +150,51 @@ theorem Index.empty_iff : m.read 4 = 0 ↔ ∀ i < cap, free i = false := by
 
 end Find
 
+/-- The memory holds an index of some capacity. The compiled functions ask for this
+form, so that they take no capacity: one that only a specification reads would
+otherwise be an argument of theirs. -/
+def Indexed (m : Mem) : Prop := ∃ cap free, Index m cap free
+
+/-- The memory holds an index that has slot `i`. -/
+def HasSlot (m : Mem) (i : UInt64) : Prop := ∃ cap free, Index m cap free ∧ i.toNat < cap
+
+/-- The words `find` reads are inside the memory. -/
+theorem Indexed.find_room {m : Mem} (h : Indexed m) (hne : m.read 4 ≠ 0) :
+    (5 + lowest (m.read 4)).toNat < m.size ∧
+      (21 + m.read 2 + ((lowest (m.read 4) <<< (6 : UInt64)) +
+        lowest (m.read ((5 + lowest (m.read 4)).toNat)))).toNat < m.size := by
+  obtain ⟨cap, free, h⟩ := h
+  have hs := h.size_gt
+  have hr := h.room
+  have hw := h.words
+  have hle := h.le
+  obtain ⟨a1, a2⟩ := h.top_low hne
+  obtain ⟨b1, -⟩ := h.mid_low a1 a2
+  have b0 := (lowest_spec a2).1
+  have ek : (5 + lowest (m.read 4)).toNat = 5 + (lowest (m.read 4)).toNat :=
+    toNat_addr (by simp) (by omega)
+  have e1 : (21 + m.read 2).toNat = 21 + cap := by
+    rw [toNat_addr (by simp) (by have := h.stored; omega), h.stored]; rfl
+  have ej := toNat_join (j := lowest (m.read 4)) (by omega) b0
+  refine ⟨by omega, ?_⟩
+  rw [ek, toNat_addr (by omega) (by omega), e1, ej]
+  omega
+
 /-- The lowest free slot. -/
-@[inline] def find (m : Mem) {cap : Nat} {free : Nat → Bool} (h : Index m cap free)
-    (hne : m.read 4 ≠ 0) : UInt64 :=
-  let k := lowest (m.get 4 (by have := h.size_gt; simp; omega))
-  have hk : k.toNat < 16 ∧ m.read (5 + k.toNat) ≠ 0 := by
-    simpa [k] using h.top_low hne
-  have ek : (5 + k).toNat = 5 + k.toNat := toNat_addr (by simp) (by omega)
-  let b := lowest (m.get (5 + k) (by have := h.size_gt; omega))
-  have hb : 64 * k.toNat + b.toNat < wordsFor cap ∧
-      m.read (21 + cap + (64 * k.toNat + b.toNat)) ≠ 0 := by
-    simpa [b, ek] using h.mid_low hk.1 hk.2
-  have hb' : b.toNat < 64 := by simpa [b, ek] using (lowest_spec hk.2).1
+@[inline] def find (m : Mem) (h : Indexed m) (hne : m.read 4 ≠ 0) : UInt64 :=
+  have hs : 21 < m.size := h.elim fun _ h => h.elim fun _ h => h.size_gt
+  have hr := h.find_room hne
+  let k := lowest (m.get 4 (by simp; omega))
+  let b := lowest (m.get (5 + k) (by simpa [k] using hr.1))
   let j := (k <<< 6) + b
-  have ej : j.toNat = 64 * k.toNat + b.toNat := toNat_join (by omega) hb'
-  let c := m.get 2 (by have := h.size_gt; simp; omega)
-  have hc : c.toNat = cap := by simpa [c] using h.stored
-  have ea : (21 + c + j).toNat = 21 + cap + j.toNat := by
-    have := h.words; have := h.le
-    have e1 : (21 + c).toNat = 21 + cap := by
-      rw [toNat_addr (by simp) (by omega), hc]; rfl
-    rw [toNat_addr (by omega) (by omega), e1]
-  (j <<< 6) + lowest (m.get (21 + c + j) (by have := h.room; omega))
+  let c := m.get 2 (by simp; omega)
+  (j <<< 6) + lowest (m.get (21 + c + j) (by simpa [k, b, j, c] using hr.2))
 
 /-- `find` returns a free slot, and no lower slot is free. -/
 theorem find_spec {m : Mem} {cap : Nat} {free : Nat → Bool} (h : Index m cap free)
     (hne : m.read 4 ≠ 0) :
-    (find m h hne).toNat < cap ∧ free (find m h hne).toNat = true ∧
-      ∀ i < (find m h hne).toNat, free i = false := by
+    (find m ⟨cap, free, h⟩ hne).toNat < cap ∧ free (find m ⟨cap, free, h⟩ hne).toNat = true ∧
+      ∀ i < (find m ⟨cap, free, h⟩ hne).toNat, free i = false := by
   have hw := h.words
   have hle := h.le
   obtain ⟨a1, a2⟩ := h.top_low hne
@@ -196,7 +213,7 @@ theorem find_spec {m : Mem} {cap : Nat} {free : Nat → Bool} (h : Index m cap f
       21 + cap + (64 * (lowest (m.read 4)).toNat +
         (lowest (m.read (5 + (lowest (m.read 4)).toNat))).toNat) := by
     rw [toNat_addr (by omega) (by omega), e1, ej]
-  have e : (find m h hne).toNat = 64 * (64 * (lowest (m.read 4)).toNat +
+  have e : (find m ⟨cap, free, h⟩ hne).toNat = 64 * (64 * (lowest (m.read 4)).toNat +
       (lowest (m.read (5 + (lowest (m.read 4)).toNat))).toNat) +
       (lowest (m.read (21 + cap + (64 * (lowest (m.read 4)).toNat +
         (lowest (m.read (5 + (lowest (m.read 4)).toNat))).toNat)))).toNat := by

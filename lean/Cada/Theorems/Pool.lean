@@ -505,7 +505,7 @@ theorem releaseAll_refuses {s s₁ : State} {h : Handle} (hk : s.kind = .tagged)
   have hr : resolve (run (releaseAll (run s₁ before)) after) h = .error .stale := by
     unfold resolve
     rw [l₂.1.trans hk₂]
-    refine if_neg fun he => ?_
+    refine ite_eq_right fun he => ?_
     rw [hy] at he
     cases he
     exact Nat.lt_irrefl _ hy'

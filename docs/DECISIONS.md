@@ -18,8 +18,8 @@ decisions ended with it. Numbers are never reused.
 `cargo xtask` is the single entry point. CI calls the same subcommands, so no build
 logic lives only in YAML.
 
-`lean-toolchain` pins `leanprover/lean4:v4.28.0`, the version seLe4n and Odo use, so
-that Odo can import this repository's theorems beside seLe4n's.
+`lean-toolchain` pins `leanprover/lean4:v4.37.1`, the version seLe4n is moving to, and
+Odo after it, so that Odo can import this repository's theorems beside seLe4n's.
 [`scripts/setup_lean.sh`](../scripts/setup_lean.sh) downloads it from GitHub
 releases and verifies its SHA-256, because `elan`'s release host is unreachable
 from some sandboxes.
@@ -79,6 +79,9 @@ without Lean's runtime. The cores here do the same, and keep state as well:
   release them. `cada_tree_fits` reads two memories and changes neither. It has no
   `@[export]`, so Lean lets it borrow both, and `crates/build/core.rs` gives the symbol that
   Lean chose its C name. The build fails if that symbol or its type changes.
+- From Lean 4.37 the compiler refuses a function that takes an argument no compiled code
+  can compute, even one that only a proof reads. So a core takes a proof that some
+  capacity exists (`Indexed`, `HasSlot`), never the capacity itself.
 - Lean may move a constant into a module initialiser, which a linked core never runs,
   so the core would read 0. Both gates refuse that as well.
 - The region heap is built on the block tree. Its modules import the tree's core and the

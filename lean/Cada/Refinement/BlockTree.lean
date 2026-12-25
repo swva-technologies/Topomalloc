@@ -143,7 +143,7 @@ theorem refusal_eq (kind : UInt64) (b : Block) :
     have e1 : kind.toNat ≠ 1 := fun e => h1 (UInt64.toNat_inj.mp (by simpa using e))
     have e2 : kind.toNat ≠ 2 := fun e => h2 (UInt64.toNat_inj.mp (by simpa using e))
     omega
-  simp only [this, h0, h1, h2, if_false]
+  simp only [this, h0, h1, h2, ite_false]
   exact ⟨by decide, rfl⟩
 
 theorem stepOf_target (kind : UInt64) (b : Block) : (stepOf kind b).target = b := by
@@ -168,7 +168,7 @@ theorem commit_eq (p : BlockTree) (kind off ord : UInt64) :
       ((stepOf kind ⟨off.toNat, ord.toNat⟩).apply p.state.minOrder) p.state.roots = none := by
       rw [stepOf_target]; exact hu
     simp only [Cada.BlockTree.exec, Cada.BlockTree.commit, hu', BlockTree.commitReply, hr, h1,
-      if_false, h2, es]
+      ite_false, h2, es]
     generalize stepOf kind _ = step
     cases step <;> rfl
   have hf := findRoot_spec h off 0 (by simp)
@@ -204,7 +204,7 @@ theorem commit_eq (p : BlockTree) (kind off ord : UInt64) :
           updateRoots ⟨off.toNat, ord.toNat⟩ ((stepOf kind ⟨off.toNat, ord.toNat⟩).apply
             (minOf p.mem)) (stateOf p.mem).roots by rw [stepOf_target]; rfl).trans hu
       simp only [Cada.BlockTree.exec, Cada.BlockTree.commit, hu', BlockTree.commitReply, hm.2.1,
-        if_true]
+        ite_true]
       exact Prod.ext hm.2.2.symm rfl
     next ht =>
       have hu := hu.trans (congrArg (Option.map _) ht)
@@ -239,15 +239,15 @@ theorem bestFit_of_find {k o : Nat} (hk : k ≤ o) : ∀ {bs : List Block} {b : 
       next d hd =>
         obtain ⟨h1, h2, _⟩ := Cada.BlockTree.bestFit_some hd
         have := hl' d h1 h2
-        rw [if_pos ⟨by omega, by omega⟩]
-      next => rw [if_pos (by omega)]
+        rw [ite_eq_left ⟨by omega, by omega⟩]
+      next => rw [ite_eq_left (by omega)]
     next hc =>
       have hc : ¬ c.order = o := by simpa using hc
       have hb : b.order = o := by simpa using List.find?_some hf
       unfold bestFit
       rw [ih hl' hf]
       simp only
-      rw [if_neg]
+      rw [ite_eq_right]
       rintro ⟨h1, h2⟩
       have := hl c (List.mem_cons_self ..) h1; omega
 
@@ -314,7 +314,7 @@ theorem plan_eq (p : BlockTree) (o : UInt64) :
     · have er : (plan p o).planReply = .refused .badOrder := by
         simp only [BlockTree.planReply, em, e, read_status]; rfl
       rw [er]; unfold Cada.BlockTree.plan
-      rw [if_pos (by rw [hm]; exact h1)]
+      rw [ite_eq_left (by rw [hm]; exact h1)]
     · have hbf : bestFit o.toNat p.state.free = some ⟨y.toNat, k.toNat⟩ := by
         refine bestFit_of_find (o := b + minOf p.mem) (by omega) (fun c hc hk => ?_) ?_
         · obtain ⟨h5, s, hs', h6⟩ := h.hasFree_of_mem hc
@@ -332,10 +332,10 @@ theorem plan_eq (p : BlockTree) (o : UInt64) :
           .next (stepOf (if b = t then 0 else 1) ⟨y.toNat, k.toNat⟩) := by
         simp [BlockTree.planReply, em, e, answer, Mem.read_set]
       rw [er]; unfold Cada.BlockTree.plan
-      rw [if_neg (by rw [hm]; omega), hbf]
+      rw [ite_eq_right (by rw [hm]; omega), hbf]
       by_cases hbt : b = t
-      · simp only; rw [if_pos (by omega), if_pos hbt]; rfl
-      · simp only; rw [if_neg (by omega), if_neg hbt]; rfl
+      · simp only; rw [ite_eq_left (by omega), ite_eq_left hbt]; rfl
+      · simp only; rw [ite_eq_right (by omega), ite_eq_right hbt]; rfl
     · have er : (plan p o).planReply = .next (.merge ⟨y.toNat, k.toNat⟩) := by
         simp [BlockTree.planReply, em, e, answer, Mem.read_set, stepOf]
       have hreg : p.state.region o.toNat = some (c, v) := by
@@ -346,7 +346,7 @@ theorem plan_eq (p : BlockTree) (o : UInt64) :
           (h.holds s (by omega)).fits] at this
         exact Option.not_isSome_iff_eq_none.mp (by simp [this])
       rw [er]; unfold Cada.BlockTree.plan
-      rw [if_neg (by rw [hm]; omega), no_fit t ht hn, hreg]
+      rw [ite_eq_right (by rw [hm]; omega), no_fit t ht hn, hreg]
       simp only [Option.bind_some, h4]
     · have er : (plan p o).planReply = .refused .exhausted := by
         simp only [BlockTree.planReply, em, e, read_status]; rfl
@@ -359,7 +359,7 @@ theorem plan_eq (p : BlockTree) (o : UInt64) :
           (h.holds s hs'').fits] at this
         exact Option.not_isSome_iff_eq_none.mp (by simp [this])
       rw [er]; unfold Cada.BlockTree.plan
-      rw [if_neg (by rw [hm]; omega), no_fit t ht hn, hreg]
+      rw [ite_eq_right (by rw [hm]; omega), no_fit t ht hn, hreg]
       rfl
   have nd : (plan p o).planReply ≠ .done := by
     unfold BlockTree.planReply; split <;> simp
@@ -391,7 +391,7 @@ theorem plan_cases (p : BlockTree) (o : UInt64) :
   · refine .inl ⟨h0, ?_⟩
     have hr : (plan p o).planReply = .next (stepOf ((plan p o).mem.read 1)
         ⟨((plan p o).mem.read 2).toNat, ((plan p o).mem.read 3).toNat⟩) := by
-      unfold BlockTree.planReply; rw [if_pos (by rw [h0]; rfl)]
+      unfold BlockTree.planReply; rw [ite_eq_left (by rw [h0]; rfl)]
     rw [hr] at h
     unfold Cada.BlockTree.exec at h
     cases hp : Cada.BlockTree.plan p.state o.toNat with
@@ -402,7 +402,7 @@ theorem plan_cases (p : BlockTree) (o : UInt64) :
       fun e => h0 (UInt64.toNat_inj.mp (by simpa using e))
     have hr : (plan p o).planReply =
         .refused (refusalOf ((plan p o).mem.read 0).toNat) := by
-      unfold BlockTree.planReply; rw [if_neg h0']
+      unfold BlockTree.planReply; rw [ite_eq_right h0']
     rw [hr] at h
     unfold Cada.BlockTree.exec at h
     cases hp : Cada.BlockTree.plan p.state o.toNat with
@@ -425,7 +425,7 @@ theorem stepOf_take {kind : UInt64} {b b' : Block} : stepOf kind b = .take b' �
   unfold stepOf
   by_cases h0 : kind = 0
   · simp [h0]
-  · rw [if_neg h0]; repeat' split
+  · rw [ite_eq_right h0]; repeat' split
     all_goals simp [h0]
 
 /-- The loop is the specification's, with any number of steps that is enough. -/
@@ -451,9 +451,9 @@ theorem takeLoop_eq (p : BlockTree) (o fuel : UInt64) : ∀ {n : Nat},
     obtain ⟨e1, e2⟩ := commit_done hc'
     have el : takeLoop p o fuel = commit (plan p o) ((plan p o).mem.read 1)
         ((plan p o).mem.read 2) ((plan p o).mem.read 3) := by
-      rw [takeLoop, dif_pos hf]
+      rw [takeLoop, dite_eq_left hf]
       simp only [Mem.get_eq, UInt64.reduceToNat]
-      rw [if_pos h0, if_pos hk']
+      rw [ite_eq_left h0, ite_eq_left hk']
     have hst : stepOf ((plan p o).mem.read 1) ⟨((plan p o).mem.read 2).toNat,
         ((plan p o).mem.read 3).toNat⟩ = .take ⟨((plan p o).mem.read 2).toNat,
         ((plan p o).mem.read 3).toNat⟩ := stepOf_take.mpr ⟨hk', rfl⟩
@@ -478,9 +478,9 @@ theorem takeLoop_eq (p : BlockTree) (o fuel : UInt64) : ∀ {n : Nat},
     have er : r = commit (plan p o) ((plan p o).mem.read 1)
         ((plan p o).mem.read 2) ((plan p o).mem.read 3) := by simp [r, kind, q]
     have el : takeLoop p o fuel = takeLoop r o (fuel - 1) := by
-      rw [takeLoop, dif_pos hf, er]
+      rw [takeLoop, dite_eq_left hf, er]
       simp only [Mem.get_eq, UInt64.reduceToNat]
-      rw [if_pos h0, if_neg hk']
+      rw [ite_eq_left h0, ite_eq_right hk']
     have hf' : 0 < fuel.toNat := hf
     rw [← er] at e1
     have := ih (n := n) (by rw [e1, pred_toNat hf']; omega) (by rw [e1]; omega)
@@ -501,9 +501,9 @@ theorem takeLoop_eq (p : BlockTree) (o fuel : UInt64) : ∀ {n : Nat},
     simp only [Mem.get_eq, q, UInt64.reduceToNat] at h0
     have hp := (hp.resolve_left fun h => h0 h.1).2
     have el : takeLoop p o fuel = plan p o := by
-      rw [takeLoop, dif_pos hf]
+      rw [takeLoop, dite_eq_left hf]
       simp only [Mem.get_eq, UInt64.reduceToNat]
-      rw [if_neg h0]
+      rw [ite_eq_right h0]
     have h0' : ¬ ((plan p o).mem.read 0).toNat = 0 :=
       fun e => h0 (UInt64.toNat_inj.mp (by simpa using e))
     rw [el]
@@ -582,7 +582,7 @@ theorem start_eq (mn n len : UInt64) (s : Roots len) :
   rcases h with ⟨h0, h1, h2, h3, h4, h5⟩ | ⟨h0, h1⟩ | ⟨h0, h1, _⟩
   · refine ⟨⟨fun _ => ⟨h1, h2, h3⟩, fun _ => h0⟩, fun _ => ⟨⟨_, h4⟩, rfl, ?_⟩⟩
     unfold Cada.BlockTree.start
-    rw [if_pos h1]
+    rw [ite_eq_left h1]
     exact congrArg _ h5.symm
   · rw [h0]
     exact ⟨⟨fun h => absurd h (by decide), fun h => absurd ⟨h.1, h.2.1⟩ h1⟩,
@@ -768,19 +768,19 @@ theorem note_spec (p : BlockTree) (a n k i : UInt64) (h : Demands p.mem a.toNat 
   have hw := (take p k).wf.write hq (a + (i + i) + 1)
     ((take p k).mem.get 2 (by simp; omega)) (by omega) (by omega)
   have e0 : (note (take p k) a n i hq hi).mem.read 0 = 0 := by
-    simp only [note, Mem.read_set]; rw [if_neg (by omega)]; exact h0
+    simp only [note, Mem.read_set]; rw [ite_eq_right (by omega)]; exact h0
   have ho : ∀ q, a.toNat ≤ q → (take p k).mem.read q = p.mem.read q := fun q hq' =>
     (take_keeps p k).other q (by have := h.table; omega) (h.outside hq')
   refine ⟨.inl ⟨e0, fun j hj => ?_, fun j hj hf => ?_,
     [(⟨i.toNat, k.toNat⟩, ⟨((take p k).mem.read 2).toNat, ((take p k).mem.read 3).toNat⟩)],
     ?_, ?_⟩, e0⟩
-  · simp only [note, Mem.read_set]; rw [if_neg (by omega)]; exact ho _ (by omega)
+  · simp only [note, Mem.read_set]; rw [ite_eq_right (by omega)]; exact ho _ (by omega)
   · have : i.toNat ≠ j := hf _ (List.mem_singleton.mpr rfl)
-    simp only [note, Mem.read_set]; rw [if_neg (by omega)]; exact ho _ (by omega)
+    simp only [note, Mem.read_set]; rw [ite_eq_right (by omega)]; exact ho _ (by omega)
   · have ht := take_eq p k
     have hr : (take p k).takeReply =
         .ok ⟨((take p k).mem.read 2).toNat, ((take p k).mem.read 3).toNat⟩ := by
-      unfold BlockTree.takeReply; rw [if_pos (by rw [h0]; rfl)]
+      unfold BlockTree.takeReply; rw [ite_eq_left (by rw [h0]; rfl)]
     rw [hr] at ht
     simp only at ht
     have es : (note (take p k) a n i hq hi).state = (take p k).state := hw.2.1
@@ -788,7 +788,7 @@ theorem note_spec (p : BlockTree) (a n k i : UInt64) (h : Demands p.mem a.toNat 
   · intro x hx
     rw [List.mem_singleton.mp hx]
     simp only [note, Mem.read_set]
-    rw [if_pos (by omega), Mem.get_eq]; rfl
+    rw [ite_eq_left (by omega), Mem.get_eq]; rfl
 
 theorem serve_spec (p : BlockTree) (a n k i : UInt64) (h : Demands p.mem a.toNat n.toNat)
     (h0 : p.mem.read 0 = 0) : Served a.toNat n.toNat p (serve p a n k i h)
@@ -799,15 +799,15 @@ theorem serve_spec (p : BlockTree) (a n k i : UInt64) (h : Demands p.mem a.toNat
     obtain ⟨s1, s2⟩ := note_spec p a n k i h hi hz'
     have hi' : i.toNat < n.toNat := hi
     have e : serve p a n k i h = serve (note q a n i hq hi) a n k (i + 1) (note_demands hq hi) := by
-      rw [serve, dif_pos hi, if_pos hk]
-      exact if_pos hz
+      rw [serve, dite_eq_left hi, ite_eq_left hk]
+      exact ite_eq_left hz
     rw [Mem.get_eq, ha.1] at hk
     have hsame : demandsFrom (note q a n i hq hi).mem a.toNat n.toNat (i.toNat + 1) =
         demandsFrom p.mem a.toNat n.toNat (i.toNat + 1) :=
       demandsFrom_congr ((s1.resolve_right fun h => h.1 s2).2.1)
     have ih := ih s2
     rw [ha.2.2.2.2, hsame] at ih
-    rw [e, demandsFrom_step hi', List.filter_cons, if_pos (by simp [hk]), hk]
+    rw [e, demandsFrom_step hi', List.filter_cons, ite_eq_left (by simp [hk]), hk]
     refine Served.append (ds := [_]) ?_ ?_ p.wf.invariant s2 s1 ih
     · intro d hd; rw [List.mem_singleton.mp hd]; exact hi'
     · intro d hd e he
@@ -818,14 +818,14 @@ theorem serve_spec (p : BlockTree) (a n k i : UInt64) (h : Demands p.mem a.toNat
     have hz' : (take p k).mem.read 0 ≠ 0 := by simpa [q] using hz
     have hi' : i.toNat < n.toNat := hi
     have e : serve p a n k i h = q := by
-      rw [serve, dif_pos hi, if_pos hk]
-      exact if_neg hz
+      rw [serve, dite_eq_left hi, ite_eq_left hk]
+      exact ite_eq_right hz
     rw [Mem.get_eq, ha.1] at hk
-    rw [e, demandsFrom_step hi', List.filter_cons, if_pos (by simp [hk]), hk]
+    rw [e, demandsFrom_step hi', List.filter_cons, ite_eq_left (by simp [hk]), hk]
     have ht := take_eq p k
     have hr : (take p k).takeReply = .error (refusalOf ((take p k).mem.read 0).toNat) := by
       unfold BlockTree.takeReply
-      rw [if_neg fun e => hz' (UInt64.toNat_inj.mp (by simpa using e))]
+      rw [ite_eq_right fun e => hz' (UInt64.toNat_inj.mp (by simpa using e))]
     rw [hr] at ht
     exact .inr ⟨hz', refusalOf ((take p k).mem.read 0).toNat, by
       simp only [Cada.BlockTree.takeAll, ht.1]⟩
@@ -833,13 +833,14 @@ theorem serve_spec (p : BlockTree) (a n k i : UInt64) (h : Demands p.mem a.toNat
     have hi' : i.toNat < n.toNat := hi
     have ih := ih h0
     rw [ha.2.2.2.2] at ih
-    rw [serve, dif_pos hi, if_neg hk, demandsFrom_step hi', List.filter_cons, if_neg]
+    rw [serve, dite_eq_left hi, ite_eq_right hk, demandsFrom_step hi', List.filter_cons,
+      ite_eq_right]
     · exact ih
     · rw [Mem.get_eq, ha.1] at hk
       simpa using fun e => hk (UInt64.toNat_inj.mp e)
   | case4 p i h hi =>
     have hi' : ¬ i.toNat < n.toNat := hi
-    rw [serve, dif_neg hi, demandsFrom_end (by omega)]
+    rw [serve, dite_eq_right hi, demandsFrom_end (by omega)]
     exact .nil h0
 
 /-- The demands of order `k` or less, the largest first. -/
@@ -869,7 +870,7 @@ theorem rounds_spec (p : BlockTree) (a n k : UInt64) (h : Demands p.mem a.toNat 
     have hz' : q.mem.read 0 = 0 := by simpa using hz
     have hk' : 0 < k.toNat := hk
     have e : rounds p a n k h = rounds q a n (k - 1) hq := by
-      rw [rounds]; exact (if_pos hz).trans (dif_pos hk)
+      rw [rounds]; exact (ite_eq_left hz).trans (dite_eq_left hk)
     have hsame : demandsAt q.mem a.toNat n.toNat = demandsAt p.mem a.toNat n.toNat := by
       rw [← demandsFrom_zero, ← demandsFrom_zero]
       exact demandsFrom_congr (s1.resolve_right fun h => h.1 hz').2.1
@@ -898,7 +899,7 @@ theorem rounds_spec (p : BlockTree) (a n k : UInt64) (h : Demands p.mem a.toNat 
     have hk' : k.toNat = 0 := by
       have : ¬ 0 < k.toNat := hk
       omega
-    have e : rounds p a n k h = q := by rw [rounds]; exact (if_pos hz).trans (dif_neg hk)
+    have e : rounds p a n k h = q := by rw [rounds]; exact (ite_eq_left hz).trans (dite_eq_right hk)
     rw [e]
     rw [hk'] at s1 ⊢
     exact s1
@@ -906,7 +907,7 @@ theorem rounds_spec (p : BlockTree) (a n k : UInt64) (h : Demands p.mem a.toNat 
     have s1 := serve_spec p a n k 0 h h0
     rw [UInt64.toNat_zero, demandsFrom_zero] at s1
     have hz' : q.mem.read 0 ≠ 0 := by simpa using hz
-    have e : rounds p a n k h = q := by rw [rounds]; exact if_neg hz
+    have e : rounds p a n k h = q := by rw [rounds]; exact ite_eq_right hz
     rw [e]
     rcases hk : k.toNat with _ | j
     · rw [hk] at s1; exact s1
@@ -925,10 +926,10 @@ theorem split_top (k : Nat) (ds : List Cada.BlockTree.Demand)
     · have e1 : ds.filter (fun d => d.order = k + 1) = [] :=
         List.filter_eq_nil_iff.mpr fun e he => by have := hs.1 e he; simp; omega
       rw [e1, List.nil_append] at ih
-      rw [List.filter_cons, if_neg (by simp; omega), e1, List.nil_append, List.filter_cons,
-        if_pos (by simp; omega), ih]
-    · rw [List.filter_cons, if_pos (by simp; omega), List.filter_cons,
-        if_neg (by simp; omega), List.cons_append, ih]
+      rw [List.filter_cons, ite_eq_right (by simp; omega), e1, List.nil_append, List.filter_cons,
+        ite_eq_left (by simp; omega), ih]
+    · rw [List.filter_cons, ite_eq_left (by simp; omega), List.filter_cons,
+        ite_eq_right (by simp; omega), List.cons_append, ih]
 
 /-- Serving order by order is serving in sorted order. -/
 theorem byOrder_sorted : ∀ (k : Nat) {ds : List Cada.BlockTree.Demand},
@@ -983,19 +984,19 @@ theorem allSmall_iff (m : Mem) (a n i : UInt64) (h : Demands m a.toNat n.toNat) 
   induction i using allSmall.induct (m := m) (a := a) (n := n) (h := h) with
   | case1 i hi ha hk ih =>
     have hi' : i.toNat < n.toNat := hi
-    rw [allSmall, dif_pos hi, if_pos hk, ih, ha.2.2.2.2, demandsFrom_step hi']
+    rw [allSmall, dite_eq_left hi, ite_eq_left hk, ih, ha.2.2.2.2, demandsFrom_step hi']
     rw [Mem.get_eq, ha.1] at hk
     have hk' : (m.read (a.toNat + 2 * i.toNat)).toNat ≤ 63 := hk
     simp [hk']
   | case2 i hi ha hk =>
     have hi' : i.toNat < n.toNat := hi
-    rw [allSmall, dif_pos hi, if_neg hk, demandsFrom_step hi']
+    rw [allSmall, dite_eq_left hi, ite_eq_right hk, demandsFrom_step hi']
     rw [Mem.get_eq, ha.1] at hk
     have hk' : ¬ (m.read (a.toNat + 2 * i.toNat)).toNat ≤ 63 := hk
     simp [hk']
   | case3 i hi =>
     have hi' : ¬ i.toNat < n.toNat := hi
-    rw [allSmall, dif_neg hi, demandsFrom_end (by omega)]
+    rw [allSmall, dite_eq_right hi, demandsFrom_end (by omega)]
     simp
 
 /-- No block has an order over 63, so no larger demand is ever served. -/
@@ -1020,7 +1021,7 @@ theorem takeAll_small (p : BlockTree) {ds : List Cada.BlockTree.Demand}
 /-- Demands that lie in a tree or past the end are refused before any is served. -/
 theorem place_refuses_unfit (len a n : UInt64) (s : Tail len) (hf : ¬ fitsAt len a n s) :
     (place len a n s).mem.read 0 = 6 := by
-  unfold place; simp only; rw [dif_neg hf]
+  unfold place; simp only; rw [dite_eq_right hf]
   exact read_status (by have := s.tree.wf.table; omega) 6
 
 /-- Boot-time placement. On a fresh tree, `place` does what the specification's
@@ -1050,7 +1051,7 @@ theorem place_eq (len a n : UInt64) (s : Tail len) {c : Cada.BlockTree.Config}
   by_cases hk : allSmall s.tree.mem a n 0 hd = true
   · have eq : q = rounds ⟨status s.tree.mem hs 0, (s.tree.wf.quiet hq).1⟩ a n 63
         (hd.same hq.1 ((Keeps.of_quiet hq).places s.tree.wf)) := by
-      simp only [q, place]; rw [dif_pos hf, if_pos hk]
+      simp only [q, place]; rw [dite_eq_left hf, ite_eq_left hk]
     have r := rounds_spec ⟨status s.tree.mem hs 0, (s.tree.wf.quiet hq).1⟩ a n 63
       (hd.same hq.1 ((Keeps.of_quiet hq).places s.tree.wf)) (read_status hs 0)
     rw [← eq] at r
@@ -1068,7 +1069,7 @@ theorem place_eq (len a n : UInt64) (s : Tail len) {c : Cada.BlockTree.Config}
     · exact .inl ⟨r1, r2⟩
     · exact .inr r
   · have eq : q.mem.read 0 = 3 := by
-      simp only [q, place]; rw [dif_pos hf, if_neg hk]; exact read_status hs 3
+      simp only [q, place]; rw [dite_eq_left hf, ite_eq_right hk]; exact read_status hs 3
     refine .inr ⟨by rw [eq]; decide, ?_⟩
     rcases hr : Cada.BlockTree.takeAll s.tree.state
         (ds.mergeSort fun a b => decide (b.order ≤ a.order)) with r | ⟨placed, s'⟩
@@ -1103,7 +1104,7 @@ theorem noneBelow_iff (c : Wanted) (mn k : UInt64) : noneBelow c mn k = true ↔
   | case1 k hk h0 ih =>
     have h1 : k.toNat < 64 := hk.1
     have e : (k + 1).toNat = k.toNat + 1 := by rw [UInt64.toNat_add]; simp; omega
-    rw [noneBelow, dif_pos hk, if_pos h0, ih, e]
+    rw [noneBelow, dite_eq_left hk, ite_eq_left h0, ih, e]
     rw [Mem.get_eq] at h0
     constructor
     · intro h i h2 h3 h4
@@ -1112,12 +1113,12 @@ theorem noneBelow_iff (c : Wanted) (mn k : UInt64) : noneBelow c mn k = true ↔
       · exact h i h2 h3 h4
     · exact fun h i h2 => h i (by omega)
   | case2 k hk h0 =>
-    rw [noneBelow, dif_pos hk, if_neg h0]
+    rw [noneBelow, dite_eq_left hk, ite_eq_right h0]
     refine ⟨fun h => (nomatch h), fun h => absurd ?_ h0⟩
     rw [Mem.get_eq]
     exact UInt64.toNat_inj.mp (h _ (Nat.le_refl _) hk.1 hk.2)
   | case3 k hk =>
-    rw [noneBelow, dif_neg hk]
+    rw [noneBelow, dite_eq_right hk]
     refine ⟨fun _ i h1 h2 h3 => (hk ⟨?_, ?_⟩).elim, fun _ => rfl⟩
     · show k.toNat < 64; omega
     · show k.toNat < mn.toNat; omega
@@ -1186,7 +1187,7 @@ theorem fitsFrom_spec {m : Mem} (h : Wf m) (c : Wanted) {ds : List Cada.BlockTre
         (by show (k - 1).toNat < 64; have : k.toNat < 64 := hk; omega) := by
       rw [fitsFrom]
       simp only [Mem.get_eq, UInt64.reduceToNat]
-      rw [if_pos hmn, if_pos (UInt64.toNat_inj.mp h0), dif_pos hp]
+      rw [ite_eq_left hmn, ite_eq_left (UInt64.toNat_inj.mp h0), dite_eq_left hp]
     rw [eq]
     rcases ih h1 h2 with ⟨r1, r2⟩ | r
     · refine .inl ⟨r1, fun d hd h3 h4 => r2 d hd h3 ?_⟩
@@ -1200,7 +1201,7 @@ theorem fitsFrom_spec {m : Mem} (h : Wf m) (c : Wanted) {ds : List Cada.BlockTre
     refine .inl ⟨?_, fun d hd h3 h4 => ?_⟩
     · rw [fitsFrom]
       simp only [Mem.get_eq, UInt64.reduceToNat]
-      rw [if_pos hmn, if_pos h0, dif_neg hp]
+      rw [ite_eq_left hmn, ite_eq_left h0, dite_eq_right hp]
     · have := absent hk (congrArg UInt64.toNat h0) d hd; omega
   | case3 k need hk mn hmn n h0 r hr hp ih =>
     intro h1 h2
@@ -1231,7 +1232,7 @@ theorem fitsFrom_spec {m : Mem} (h : Wf m) (c : Wanted) {ds : List Cada.BlockTre
         (by show (k - 1).toNat < 64; have : k.toNat < 64 := hk; omega) := by
       rw [fitsFrom]
       simp only [Mem.get_eq, UInt64.reduceToNat]
-      rw [if_pos hmn, if_neg h0, if_pos hr, dif_pos hp]
+      rw [ite_eq_left hmn, ite_eq_right h0, ite_eq_left hr, dite_eq_left hp]
     rw [eq]
     rcases ih rfl (Nat.le_trans hm r2) with ⟨s1, s2⟩ | s
     · refine .inl ⟨s1, fun d hd h3 h4 => ?_⟩
@@ -1264,7 +1265,7 @@ theorem fitsFrom_spec {m : Mem} (h : Wf m) (c : Wanted) {ds : List Cada.BlockTre
     refine .inl ⟨?_, fun d hd h3 h4 => ?_⟩
     · rw [fitsFrom]
       simp only [Mem.get_eq, UInt64.reduceToNat]
-      rw [if_pos hmn, if_neg h0, if_pos hr, dif_neg hp]
+      rw [ite_eq_left hmn, ite_eq_right h0, ite_eq_left hr, dite_eq_right hp]
     · rw [show d.order = k.toNat by omega]; exact hm
   | case5 k need hk mn hmn n h0 r hr =>
     intro h1 h2
@@ -1277,7 +1278,7 @@ theorem fitsFrom_spec {m : Mem} (h : Wf m) (c : Wanted) {ds : List Cada.BlockTre
     refine .inr ⟨?_, ?_⟩
     · rw [fitsFrom]
       simp only [Mem.get_eq, UInt64.reduceToNat]
-      rw [if_pos hmn, if_neg h0, if_neg hr]
+      rw [ite_eq_left hmn, ite_eq_right h0, ite_eq_right hr]
     · have hne : ds.filter (fun d => d.order = k.toNat) ≠ [] := by
         intro e
         refine h0 (UInt64.toNat_inj.mp ?_)
@@ -1304,7 +1305,7 @@ theorem fitsFrom_spec {m : Mem} (h : Wf m) (c : Wanted) {ds : List Cada.BlockTre
     refine .inl ⟨?_, fun d hd h3 h4 => ?_⟩
     · rw [fitsFrom]
       simp only [Mem.get_eq, UInt64.reduceToNat]
-      rw [if_neg hmn]
+      rw [ite_eq_right hmn]
     · exact absurd (show minOf m ≤ k.toNat by omega) hmn
 
 /-- `cada_tree_fits` gives the specification's answer, for any list of demands with
@@ -1320,7 +1321,7 @@ theorem fits_eq (p : BlockTree) (c : Wanted) {ds : List Cada.BlockTree.Demand} (
   have hmo : p.state.minOrder = minOf p.mem := rfl
   unfold fitsAll
   by_cases hb : noneBelow c (p.mem.get 4 (by have := h.table; simp; omega)) 0 = true
-  · rw [if_pos hb]
+  · rw [ite_eq_left hb]
     have hlow : ∀ d ∈ ds, minOf p.mem ≤ d.order := by
       intro d hd
       refine Nat.le_of_not_lt fun hlt => ?_
@@ -1337,26 +1338,26 @@ theorem fits_eq (p : BlockTree) (c : Wanted) {ds : List Cada.BlockTree.Demand} (
       rw [this]; rfl
     rcases fitsFrom_spec h c ht 63 0 (by decide) (by rw [h0]; simp) (by simp) with
       ⟨r1, r2⟩ | ⟨r1, d, hd, r2⟩
-    · rw [r1, if_pos rfl]
+    · rw [r1, ite_eq_left rfl]
       exact Cada.BlockTree.fits_ok.mpr fun d hd => ⟨hlow d hd, r2 d hd (hlow d hd) (by
         have := ht.1 d hd; simp only [UInt64.reduceToNat]; omega)⟩
-    · rw [r1, if_neg (by decide)]
+    · rw [r1, ite_eq_right (by decide)]
       unfold Cada.BlockTree.fits
-      rw [if_neg (by
+      rw [ite_eq_right (by
           simp only [List.any_eq_true, decide_eq_true_eq, not_exists, not_and, hmo]
           exact fun d hd => by have := hlow d hd; omega),
-        if_neg (by
+        ite_eq_right (by
           simp only [List.all_eq_true, decide_eq_true_eq]
           exact fun h' => r2 (h' d hd))]
       rfl
-  · rw [if_neg hb, if_neg (by decide)]
+  · rw [ite_eq_right hb, ite_eq_right (by decide)]
     have : ∃ d ∈ ds, d.order < minOf p.mem := by
       refine Classical.byContradiction fun hno => hb (hn.mpr fun i _ h1 h2 => ?_)
       rw [ht.2 i h1, List.length_eq_zero_iff, List.filter_eq_nil_iff]
       intro d hd e
       exact hno ⟨d, hd, by simp only [decide_eq_true_eq] at e; omega⟩
     unfold Cada.BlockTree.fits
-    rw [if_pos (by simpa [hmo] using this)]
+    rw [ite_eq_left (by simpa [hmo] using this)]
     rfl
 
 end Cada.Core.BlockTree

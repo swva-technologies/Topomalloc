@@ -75,19 +75,19 @@ theorem takeLoop_keeps (p : BlockTree) (o fuel : UInt64) :
   induction p, fuel using takeLoop.induct (o := o) with
   | case1 p fuel hf q hs =>
     rename_i h0 kind hk
-    rw [takeLoop, dif_pos hf]
-    exact (if_pos h0).symm ▸ (if_pos hk).symm ▸ (plan_keeps p o).trans p.wf (commit_keeps ..)
+    rw [takeLoop, dite_eq_left hf]
+    exact (ite_eq_left h0).symm ▸ (ite_eq_left hk).symm ▸ (plan_keeps p o).trans p.wf (commit_keeps ..)
   | case2 p fuel hf q hs =>
     rename_i h0 kind r hk ih
-    rw [takeLoop, dif_pos hf]
-    exact (if_pos h0).symm ▸ (if_neg hk).symm ▸
+    rw [takeLoop, dite_eq_left hf]
+    exact (ite_eq_left h0).symm ▸ (ite_eq_right hk).symm ▸
       ((plan_keeps p o).trans p.wf (commit_keeps ..)).trans p.wf ih
   | case3 p fuel hf q hs =>
     rename_i h0
-    rw [takeLoop, dif_pos hf]
-    exact (if_neg h0).symm ▸ plan_keeps p o
+    rw [takeLoop, dite_eq_left hf]
+    exact (ite_eq_right h0).symm ▸ plan_keeps p o
   | case4 p fuel hf =>
-    rw [takeLoop, dif_neg hf]
+    rw [takeLoop, dite_eq_right hf]
     exact .of_quiet (status_quiet (by have := p.wf.table; omega) 3)
 
 theorem take_keeps (p : BlockTree) (o : UInt64) : Keeps p.mem (take p o).mem := takeLoop_keeps ..
@@ -129,7 +129,7 @@ theorem Wf.write {m : Mem} (h : Wf m) {a n : Nat} (hd : Demands m a n) (q v : UI
     (hq : a ≤ q.toNat) (hs : q.toNat < m.size) :
     Wf (m.set q v hs) ∧ stateOf (m.set q v hs) = stateOf m ∧ SamePlaces m (m.set q v hs) := by
   have hr : ∀ x, x ≠ q.toNat → (m.set q v hs).read x = m.read x := by
-    intro x hx; rw [Mem.read_set, if_neg hx]
+    intro x hx; rw [Mem.read_set, ite_eq_right hx]
   have ht := hd.table
   have u := h.update (m' := m.set q v hs) (by simp) (ts := treeOf m)
     (fun x _ h2 => hr x (by omega))
@@ -177,11 +177,11 @@ theorem serve_demands (p : BlockTree) (a n k i : UInt64) (h : Demands p.mem a.to
     Demands (serve p a n k i h).mem a.toNat n.toNat := by
   induction p, i, h using serve.induct (a := a) (n := n) (k := k) with
   | case1 p i h hi ha hk q hq h0 ih =>
-    rw [serve, dif_pos hi, if_pos hk]; exact (if_pos h0).symm ▸ ih
+    rw [serve, dite_eq_left hi, ite_eq_left hk]; exact (ite_eq_left h0).symm ▸ ih
   | case2 p i h hi ha hk q hq h0 =>
-    rw [serve, dif_pos hi, if_pos hk]; exact (if_neg h0).symm ▸ hq
-  | case3 p i h hi ha hk ih => rw [serve, dif_pos hi, if_neg hk]; exact ih
-  | case4 p i h hi => rw [serve, dif_neg hi]; exact h
+    rw [serve, dite_eq_left hi, ite_eq_left hk]; exact (ite_eq_right h0).symm ▸ hq
+  | case3 p i h hi ha hk ih => rw [serve, dite_eq_left hi, ite_eq_right hk]; exact ih
+  | case4 p i h hi => rw [serve, dite_eq_right hi]; exact h
 
 /-- Serves every demand of order `k` or less, the largest first. -/
 def rounds (p : BlockTree) (a n k : UInt64) (h : Demands p.mem a.toNat n.toNat) : BlockTree :=

@@ -53,6 +53,13 @@ structure Wf (m : Mem) : Prop where
   /-- Every slot's word is one of the three forms. -/
   slot : ∀ i < cap m, (m.read (21 + i)).toNat ≤ 2 ^ 49
 
+/-- The memory holds an index. -/
+theorem Wf.indexed {m : Mem} (h : Wf m) : Indexed m := ⟨_, _, h.index⟩
+
+/-- The index has every slot of the pool. -/
+theorem Wf.hasSlot {m : Mem} (h : Wf m) {i : UInt64} (hi : i.toNat < cap m) : HasSlot m i :=
+  ⟨_, _, h.index, hi⟩
+
 /-- A well-formed pool in the caller's memory. -/
 structure Pool where
   /-- The memory. -/
@@ -66,7 +73,7 @@ structure Pool where
 theorem Wf.answer {m : Mem} (h : Wf m) {i v : UInt64} (hi : i.toNat < 2) :
     Wf (m.set i v (by have := h.index.size_gt; omega)) := by
   have r : ∀ x, 2 ≤ x → (m.set i v (by have := h.index.size_gt; omega)).read x = m.read x := by
-    intro x hx; rw [Mem.read_set, if_neg (by omega)]
+    intro x hx; rw [Mem.read_set, ite_eq_right (by omega)]
   have ec : cap (m.set i v (by have := h.index.size_gt; omega)) = cap m := by
     unfold cap; rw [r 2 (by omega)]
   have eb : batch (m.set i v (by have := h.index.size_gt; omega)) = batch m := by
@@ -96,13 +103,13 @@ theorem Wf.slot_addr {m : Mem} (h : Wf m) {i : UInt64} (hi : i.toNat < cap m) :
 /-- Takes the lowest free slot and writes its handle at `dst`. -/
 @[inline] def issue (m : Mem) (h : Wf m) (hne : m.read 4 ≠ 0) (dst : UInt64)
     (hd : dst.toNat < m.size) : Mem :=
-  let i := find m h.index hne
+  let i := find m h.indexed hne
   have hi : i.toNat < cap m := (find_spec h.index hne).1
   have ha := h.slot_addr hi
   have hf := (find_spec h.index hne).2.1
   have hs := (dropSlot_spec h.index i hi hf).size
   let s := m.get (21 + i) (by omega)
-  let m1 := dropSlot m h.index i hi
+  let m1 := dropSlot m i (h.hasSlot hi)
   let m2 := m1.set (21 + i) (s + 1) (by simp only [m1, hs]; omega)
   m2.set dst ((s <<< 15) + i) (by simp only [m2, m1, Mem.size_set, hs]; exact hd)
 
@@ -124,12 +131,12 @@ structure Issued (m m' : Mem) (i dst : Nat) : Prop where
 
 theorem issue_spec {m : Mem} (h : Wf m) (hne : m.read 4 ≠ 0) (dst : UInt64)
     (hd : dst.toNat < m.size) (hp : dst.toNat = 1 ∨ batchAt m ≤ dst.toNat) :
-    Issued m (issue m h hne dst hd) (find m h.index hne).toNat dst.toNat := by
+    Issued m (issue m h hne dst hd) (find m h.indexed hne).toNat dst.toNat := by
   obtain ⟨hi, hf, hlow⟩ := find_spec h.index hne
   have u := dropSlot_spec h.index _ hi hf
   obtain ⟨ea, hin⟩ := h.slot_addr hi
   have hle := h.index.le
-  generalize hI : find m h.index hne = I at *
+  generalize hI : find m h.indexed hne = I at *
   have hs := h.slot _ hi
   have hfw : (m.read (21 + I.toNat)).toNat % 2 = 0 ∧ (m.read (21 + I.toNat)).toNat < 2 ^ 49 := by
     simpa [freeWord] using hf
@@ -138,21 +145,21 @@ theorem issue_spec {m : Mem} (h : Wf m) (hne : m.read 4 ≠ 0) (dst : UInt64)
   have r : ∀ x, (issue m h hne dst hd).read x =
       if x = dst.toNat then (m.read (21 + I.toNat) <<< 15) + I
       else if x = 21 + I.toNat then m.read (21 + I.toNat) + 1
-      else (dropSlot m h.index I hi).read x := by
+      else (dropSlot m I (h.hasSlot hi)).read x := by
     intro x
     simp only [issue, Mem.read_set, Mem.get_eq, hI, ea]
   have rs : ∀ j < cap m, (issue m h hne dst hd).read (21 + j) =
       if j = I.toNat then m.read (21 + I.toNat) + 1 else m.read (21 + j) := by
     intro j hj
-    rw [r, if_neg (by omega)]
+    rw [r, ite_eq_right (by omega)]
     by_cases e : j = I.toNat
-    · rw [if_pos (by omega), if_pos e]
-    · rw [if_neg (by omega), if_neg e, u.frame _ (by omega) (by omega)]
+    · rw [ite_eq_left (by omega), ite_eq_left e]
+    · rw [ite_eq_right (by omega), ite_eq_right e, u.frame _ (by omega) (by omega)]
   have fr : ∀ x, x ≠ dst.toNat → (x < 4 ∨ batchAt m ≤ x) →
       (issue m h hne dst hd).read x = m.read x := by
     intro x h1 h2
     unfold batchAt at h2
-    rw [r, if_neg h1, if_neg (by omega), u.frame _ (by omega) (by omega)]
+    rw [r, ite_eq_right h1, ite_eq_right (by omega), u.frame _ (by omega) (by omega)]
   have ec : cap (issue m h hne dst hd) = cap m := by
     unfold cap; rw [fr 2 (by omega) (.inl (by omega))]
   have eb : batch (issue m h hne dst hd) = batch m := by
@@ -166,10 +173,10 @@ theorem issue_spec {m : Mem} (h : Wf m) (hne : m.read 4 ≠ 0) (dst : UInt64)
   · rw [ec]
     refine u.index.frame (by rw [es, u.size]) (fun x hx => ?_) (fun j hj => ?_)
     · unfold InIndex at hx
-      rw [r, if_neg (by omega), if_neg (by omega)]
+      rw [r, ite_eq_right (by omega), ite_eq_right (by omega)]
     · rw [rs j hj]
       by_cases e : j = I.toNat
-      · rw [if_pos e]
+      · rw [ite_eq_left e]
         simp only [freeWord, odd, e, ne_eq, not_true_eq_false, decide_false, Bool.and_false,
           decide_eq_false_iff_not]
         omega
@@ -181,7 +188,7 @@ theorem issue_spec {m : Mem} (h : Wf m) (hne : m.read 4 ≠ 0) (dst : UInt64)
     split
     · rw [odd]; omega
     · exact h.slot j hj
-  · rw [r, if_pos rfl]
+  · rw [r, ite_eq_left rfl]
     have e1 : (m.read (21 + I.toNat) <<< 15).toNat = (m.read (21 + I.toNat)).toNat / 2 * 65536 := by
       simp [Nat.shiftLeft_eq]; omega
     rw [UInt64.toNat_add, e1]; omega
@@ -266,10 +273,10 @@ def takeMany (p : Pool) (n : UInt64) : Pool :=
   let m1 := m.set (21 + i) s hb
   if s = 0x2000000000000 then m1
   else
-    raiseSlot m1 (h.index.frame (by simp [m1]) (fun x hx => by
+    raiseSlot m1 i ⟨_, _, h.index.frame (by simp [m1]) (fun x hx => by
       unfold InIndex at hx
       have hx' : x ≠ (21 + i).toNat := by omega
-      simp only [m1, Mem.read_set, hx', if_false]) (fun _ _ => rfl)) i hi
+      simp only [m1, Mem.read_set, hx', ite_false]) (fun _ _ => rfl), hi⟩
 
 /-- What `giveBack` leaves behind. -/
 structure Returned (m m' : Mem) (i : Nat) : Prop where
@@ -298,7 +305,7 @@ theorem giveBack_spec {m : Mem} (h : Wf m) (i : UInt64) (hi : i.toNat < cap m)
       (fun j => freeWord (m.read (21 + j))) :=
     h.index.frame (by simp) (fun x hx => by
       unfold InIndex at hx
-      rw [r1, if_neg (by omega)]) (fun _ _ => rfl)
+      rw [r1, ite_eq_right (by omega)]) (fun _ _ => rfl)
   -- enough about any memory that differs from it in the bitmap alone
   have finish : ∀ m' : Mem,
       Updated (m.set (21 + i) (m.read (21 + i.toNat) + 1) (by omega)) m' (cap m)
@@ -309,14 +316,14 @@ theorem giveBack_spec {m : Mem} (h : Wf m) (i : UInt64) (hi : i.toNat < cap m)
     have fr : ∀ x, (x < 4 ∨ batchAt m ≤ x) → m'.read x = m.read x := by
       intro x hx
       unfold batchAt at hx
-      rw [u.frame _ (by omega) (by omega), r1, if_neg (by omega)]
+      rw [u.frame _ (by omega) (by omega), r1, ite_eq_right (by omega)]
     have rs : ∀ j < cap m, m'.read (21 + j) =
         if j = i.toNat then m.read (21 + i.toNat) + 1 else m.read (21 + j) := by
       intro j hj
       rw [u.frame _ (by omega) (by omega), r1]
       by_cases e : j = i.toNat
-      · rw [if_pos (by omega), if_pos e]
-      · rw [if_neg (by omega), if_neg e]
+      · rw [ite_eq_left (by omega), ite_eq_left e]
+      · rw [ite_eq_right (by omega), ite_eq_right e]
     have ec : cap m' = cap m := by unfold cap; rw [fr 2 (.inl (by omega))]
     have eb : batch m' = batch m := by unfold batch; rw [fr 3 (.inl (by omega))]
     refine ⟨⟨?_, by rw [eb]; exact h.batch_pos, by rw [eb, ec]; exact h.batch_le, ?_, ?_⟩,
@@ -342,7 +349,7 @@ theorem giveBack_spec {m : Mem} (h : Wf m) (i : UInt64) (hi : i.toNat < cap m)
     by_cases e' : j = i.toNat
     · subst e'
       have := last.mp e
-      simp only [if_true, freeWord, next]
+      simp only [ite_true, freeWord, next]
       rw [decide_eq_false (by omega), decide_eq_false (by omega)]
     · simp [e']
   next e =>
@@ -351,7 +358,7 @@ theorem giveBack_spec {m : Mem} (h : Wf m) (i : UInt64) (hi : i.toNat < cap m)
     by_cases e' : j = i.toNat
     · subst e'
       have : ¬ (m.read (21 + i.toNat)).toNat + 1 = 2 ^ 49 := fun h => e (last.mpr h)
-      simp only [if_true, freeWord, next, decide_true, Bool.or_true, decide_eq_true_eq]
+      simp only [ite_true, freeWord, next, decide_true, Bool.or_true, decide_eq_true_eq]
       omega
     · simp [e']
 

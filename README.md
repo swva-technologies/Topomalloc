@@ -10,8 +10,8 @@
   <a href="https://github.com/swva-technologies/cada/actions/workflows/ci.yml">
     <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/swva-technologies/cada/ci.yml?branch=main&label=CI" />
   </a>
-  <img alt="Version" src="https://img.shields.io/badge/version-v0.8.0-blue" />
-  <img alt="Lean" src="https://img.shields.io/badge/Lean-4.28.0-10b981" />
+  <img alt="Version" src="https://img.shields.io/badge/version-v0.8.1-blue" />
+  <img alt="Lean" src="https://img.shields.io/badge/Lean-4.37.1-10b981" />
   <img alt="License" src="https://img.shields.io/badge/license-MIT-informational" />
 </p>
 
@@ -29,7 +29,7 @@ seLe4n microkernel. The cores do not depend on seLe4n.
 
 | Attribute | Value |
 |-----------|-------|
-| Version | `0.8.0` |
+| Version | `0.8.1` |
 | Specifications | written, and every promised theorem proved |
 | Running cores | all three: written, proved to match their specifications, and linked into Rust |
 | Trusted | Lean's kernel and three standard axioms: `propext`, `Classical.choice`, `Quot.sound`. For running code, also Lean's compiler, the C and Rust compilers, a one-line load and a one-line store |

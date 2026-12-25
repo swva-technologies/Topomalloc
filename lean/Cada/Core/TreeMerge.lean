@@ -114,20 +114,20 @@ theorem mergeIn_spec {m : Mem} {mn x : Nat} (a l : UInt64) (h : Room m a.toNat l
     obtain ⟨v, n', hv, hr', rfl⟩ := hr.across hk ((toNat_even j).mp he)
     have e := (hj.across hk he).1
     rw [← e] at hv hr'
-    rw [mergeIn, dif_pos rfl, dif_pos hk, dif_pos he]
+    rw [mergeIn, dite_eq_left rfl, dite_eq_left hk, dite_eq_left he]
     exact (ih hr').2 rfl v hv
   | case2 j k hj hk hu he ih =>
     intro y o hr
     refine ⟨fun _ => ?_, fun h' => by cases h'⟩
     obtain ⟨y', hr'⟩ := hr.up hk (fun e => he ((toNat_even j).mpr e))
     rw [← hu.1, ← hu.2.1] at hr'
-    rw [mergeIn, dif_pos rfl, dif_pos hk, dif_neg he]
+    rw [mergeIn, dite_eq_left rfl, dite_eq_left hk, dite_eq_right he]
     exact (ih hr').1 rfl
   | case3 j k hj hk =>
     intro y o hr
     refine ⟨fun _ => ?_, fun h' => by cases h'⟩
     have := hr.done (Nat.le_of_not_lt hk)
-    rw [mergeIn, dif_pos rfl, dif_neg hk, this]; rfl
+    rw [mergeIn, dite_eq_left rfl, dite_eq_right hk, this]; rfl
   | case4 j k up hj hup w hk hk' hh =>
     rename_i hc
     intro y o hr
@@ -146,8 +146,8 @@ theorem mergeIn_spec {m : Mem} {mn x : Nat} (a l : UInt64) (h : Room m a.toNat l
       have eu : u = .free := by cases u <;> simp [treeTag] at hc' ⊢
       have ev : v = .free := by cases v <;> simp [treeTag] at hc' ⊢
       subst eu ev
-      rw [mergeIn, dif_neg hup]
-      refine (dif_pos hk).symm ▸ (if_pos hc).symm ▸ ?_
+      rw [mergeIn, dite_eq_right hup]
+      refine (dite_eq_left hk).symm ▸ (ite_eq_left hc).symm ▸ ?_
       have hp : j.toNat < 2 ^ 32 := by have := hj.small h.level; omega
       obtain ⟨p1, p2, p3⟩ := pack_spec hp hl
       obtain ⟨q1, q2, q3⟩ := hr.place
@@ -177,8 +177,8 @@ theorem mergeIn_spec {m : Mem} {mn x : Nat} (a l : UInt64) (h : Room m a.toNat l
       rw [← (toNat_double hp).1, ← pred_toNat hk'] at hl2
       rw [← (toNat_double hp).1, ← pred_toNat hk'] at hu
       have := (ih hl2).2 rfl u hu
-      rw [mergeIn, dif_neg hup]
-      refine (dif_pos hk).symm ▸ (if_neg hc).symm ▸ ?_
+      rw [mergeIn, dite_eq_right hup]
+      refine (dite_eq_left hk).symm ▸ (ite_eq_right hc).symm ▸ ?_
       rw [show (Tree.node u v).firstMerge y (k.toNat + mn) = (u.firstMerge y (k.toNat + mn - 1)).or
           (v.firstMerge (y + 2 ^ (k.toNat + mn - 1)) (k.toNat + mn - 1)) by
             cases u <;> cases v <;> simp_all [Tree.firstMerge],
@@ -204,8 +204,8 @@ theorem mergeIn_spec {m : Mem} {mn x : Nat} (a l : UInt64) (h : Room m a.toNat l
         · simp only [w, Mem.get_eq, (h.addr rfl rfl hj.lt).1, hm.top,
             (bit_nodeWord _ hl hm.fits b (by omega)).2]
           exact hr
-    rw [hz, Option.none_or, mergeIn, dif_neg hup]
-    exact (dif_neg hk).symm ▸ (ih hr).1 rfl
+    rw [hz, Option.none_or, mergeIn, dite_eq_right hup]
+    exact (dite_eq_right hk).symm ▸ (ih hr).1 rfl
 
 /-! ## Over the roots -/
 
@@ -268,7 +268,7 @@ theorem mergeFrom_spec {m : Mem} (h : Wf m) (r : UInt64) :
       List.findSome?_cons, hn]
     rw [e] at ih
     have eq : mergeFrom m h r = mergeFrom m h (r + 1) := by
-      rw [mergeFrom, dif_pos hr]; exact if_pos hw
+      rw [mergeFrom, dite_eq_left hr]; exact ite_eq_left hw
     rw [eq]; exact ih
   | case2 r hs' hr hr' ha hm l w hw =>
     have el : l.toNat = levelOf m r.toNat := by simp only [l, Mem.get_eq, ha.2.1]; rfl
@@ -292,7 +292,7 @@ theorem mergeFrom_spec {m : Mem} (h : Wf m) (r : UInt64) :
       change 2 ^ (_ - (packedLevel w).toNat) ≤ (packedNode w).toNat at h2
       change _ = (packedLevel w).toNat + _ at h3
       change _ = _ + (packedNode w).toNat * 2 ^ ((packedLevel w).toNat + _) at h4
-      refine ⟨_, _, (by rw [mergeFrom, dif_pos hr]; exact if_neg hw), ?_⟩
+      refine ⟨_, _, (by rw [mergeFrom, dite_eq_left hr]; exact ite_eq_right hw), ?_⟩
       have ho := h.order _ hr'
       have hb := h.below hr'
       have hl := hm.level
@@ -332,7 +332,7 @@ theorem mergeFrom_spec {m : Mem} (h : Wf m) (r : UInt64) :
     have hr' : ¬ r.toNat < count m := by simpa [count, UInt64.lt_iff_toNat_lt] using hr
     rw [show count m - r.toNat = 0 by omega]
     simp only [List.range'_zero, List.findSome?_nil]
-    rw [mergeFrom, dif_neg hr]
+    rw [mergeFrom, dite_eq_right hr]
 
 theorem mergeFrom_quiet {m : Mem} (h : Wf m) (r : UInt64) : Quiet m (mergeFrom m h r) := by
   have := mergeFrom_spec h r

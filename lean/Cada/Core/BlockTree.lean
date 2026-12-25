@@ -130,7 +130,7 @@ theorem Wf.replace {m m' : Mem} (h : Wf m) {r : Nat} (hr : r < count m) {t : Tre
     (fun s hs => by
       by_cases e : s = r
       · subst e; simpa using ht
-      · simp only [if_neg e]
+      · simp only [ite_eq_right e]
         refine (h.holds s hs).frame fun j hj => ho.2 _ fun i hi => ?_
         have h1 := hj.lt; have h2 := hi.lt
         rcases Nat.lt_or_gt_of_ne e with e' | e'
@@ -153,7 +153,7 @@ theorem Wf.replace {m m' : Mem} (h : Wf m) {r : Nat} (hr : r < count m) {t : Tre
 @[inline] def status (m : Mem) (h : 4 ≤ m.size) (v : UInt64) : Mem := m.set 0 v (by simp; omega)
 
 theorem status_quiet {m : Mem} (h : 4 ≤ m.size) (v : UInt64) : Quiet m (status m h v) :=
-  ⟨by simp [status], fun q hq => by rw [status, Mem.read_set, if_neg (by simp; omega)]⟩
+  ⟨by simp [status], fun q hq => by rw [status, Mem.read_set, ite_eq_right (by simp; omega)]⟩
 
 @[simp] theorem read_status {m : Mem} (h : 4 ≤ m.size) (v : UInt64) : (status m h v).read 0 = v := by
   simp [status, Mem.read_set]
@@ -170,7 +170,8 @@ theorem answer_quiet {m : Mem} (h : 4 ≤ m.size) (kind off ord : UInt64) :
     Quiet m (answer m h kind off ord) := by
   refine ⟨by simp [answer], fun q hq => ?_⟩
   simp only [answer, Mem.read_set, UInt64.reduceToNat]
-  rw [if_neg (by omega), if_neg (by omega), if_neg (by omega), if_neg (by omega)]
+  rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega),
+    ite_eq_right (by omega)]
 
 /-! ## Finding a root -/
 
@@ -245,13 +246,13 @@ theorem findRoot_spec {m : Mem} (h : Wf m) (off r : UInt64) (hr : r.toNat ≤ co
       ¬ Contains m s off.toNat) := by
   induction r using findRoot.induct (m := m) (h := h) (off := off) with
   | case1 r hr0 hr' ha x o hc =>
-    rw [findRoot, dif_pos hr0, if_pos hc]
+    rw [findRoot, dite_eq_left hr0, ite_eq_left hc]
     refine ⟨hr, fun _ => ?_, fun h' => by omega⟩
     simpa [x, o, ha.1, ha.2.1, ← h.contains_iff hr'] using hc
   | case2 r hr0 hr' ha x o hc ih =>
     have := h.few
     have e : (r + 1).toNat = r.toNat + 1 := by rw [UInt64.toNat_add]; simp; omega
-    rw [findRoot, dif_pos hr0, if_neg hc]
+    rw [findRoot, dite_eq_left hr0, ite_eq_right hc]
     obtain ⟨h1, h2, h3⟩ := ih (by omega)
     refine ⟨h1, h2, fun h' s hs1 hs2 => ?_⟩
     rcases Nat.eq_or_lt_of_le hs1 with e' | e'
@@ -260,7 +261,7 @@ theorem findRoot_spec {m : Mem} (h : Wf m) (off r : UInt64) (hr : r.toNat ≤ co
     · exact h3 h' s (by omega) hs2
   | case3 r hr0 =>
     have hr' : ¬ r.toNat < count m := by simpa [count, UInt64.lt_iff_toNat_lt] using hr0
-    rw [findRoot, dif_neg hr0]
+    rw [findRoot, dite_eq_right hr0]
     exact ⟨hr, fun h' => absurd h' hr', fun _ s h1 h2 => by omega⟩
 
 /-! ## Making a step -/
@@ -464,13 +465,13 @@ theorem commitIn_spec {m : Mem} (h : Wf m) (r : UInt64) (hr : r.toNat < count m)
         cases ha : (stepOf kind ⟨off.toNat, ord.toNat⟩).apply (minOf m) s with
         | none =>
           simp only [ha] at es
-          rw [if_neg (by rw [es]; decide)]
+          rw [ite_eq_right (by rw [es]; decide)]
           unfold Made
           rw [hu, ha]
           exact ⟨status_quiet .., read_status ..⟩
         | some s' =>
           simp only [ha] at es
-          rw [if_pos es.1]
+          rw [ite_eq_left es.1]
           unfold Made
           rw [hu, ha]
           simp only [Option.map_some]
@@ -482,7 +483,7 @@ theorem commitIn_spec {m : Mem} (h : Wf m) (r : UInt64) (hr : r.toNat < count m)
           have w := h.replace hr rs.2 rs.1
           have w' := w.1.quiet (status_quiet (by have := w.1.table; omega) 0)
           exact ⟨w'.1, by rw [read_status]; rfl, w'.2.trans w.2⟩
-      · rw [if_neg]
+      · rw [ite_eq_right]
         · unfold Made
           rw [eb, hu]
           exact ⟨status_quiet .., read_status ..⟩

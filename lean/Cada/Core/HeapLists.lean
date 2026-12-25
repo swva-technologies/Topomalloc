@@ -61,11 +61,11 @@ theorem setHead_spec {m : Mem} {e c : UInt64} (h : Space m e.toNat) (hc : c.toNa
   obtain ⟨s1, s2, s3, s4⟩ := setRow_spec h hc (f := 4) (by decide) v
   refine ⟨⟨s1, fun c' f h1 h2 => ?_, fun g f _ => s3 g f, fun q hq => s4 q (by omega)⟩,
     fun c' h1 => ?_, ?_, ?_⟩
-  · rw [s2 _ _ h1 (by omega), if_neg (by simp; omega)]
+  · rw [s2 _ _ h1 (by omega), ite_eq_right (by simp; omega)]
   · rw [headOf, s2 _ _ h1 (by decide)]
     by_cases e : c' = c.toNat
-    · rw [if_pos ⟨e, rfl⟩, if_pos e]
-    · rw [if_neg (fun x => e x.1), if_neg e, headOf]
+    · rw [ite_eq_left ⟨e, rfl⟩, ite_eq_left e]
+    · rw [ite_eq_right (fun x => e x.1), ite_eq_right e, headOf]
   · funext g; rw [nextOf, s3, nextOf]
   · funext g; rw [prevOf, s3, prevOf]
 
@@ -78,13 +78,13 @@ theorem setNext_spec {m : Mem} {e g : UInt64} (h : Space m e.toNat) (hg : g.toNa
   obtain ⟨s1, s2, s3, s4⟩ := setRec_spec h hg (f := 4) (by decide) v
   refine ⟨⟨s1, fun c' f h1 h2 => s2 _ _ h1 (by omega), fun g' f hf => ?_, s4⟩,
     fun c' h1 => by rw [headOf, s2 _ _ h1 (by decide), headOf], ?_, ?_⟩
-  · rw [s3 _ _ (by omega), if_neg (by simp; omega)]
+  · rw [s3 _ _ (by omega), ite_eq_right (by simp; omega)]
   · funext g'
     rw [nextOf, s3 _ _ (by decide), upd]
     by_cases e : g' = g.toNat
-    · rw [if_pos ⟨e, rfl⟩, if_pos e]
-    · rw [if_neg (fun x => e x.1), if_neg e, nextOf]
-  · funext g'; rw [prevOf, s3 _ _ (by decide), if_neg (by simp), prevOf]
+    · rw [ite_eq_left ⟨e, rfl⟩, ite_eq_left e]
+    · rw [ite_eq_right (fun x => e x.1), ite_eq_right e, nextOf]
+  · funext g'; rw [prevOf, s3 _ _ (by decide), ite_eq_right (by simp), prevOf]
 
 /-- Storing a page's previous page. -/
 theorem setPrev_spec {m : Mem} {e g : UInt64} (h : Space m e.toNat) (hg : g.toNat < e.toNat / 2)
@@ -95,13 +95,13 @@ theorem setPrev_spec {m : Mem} {e g : UInt64} (h : Space m e.toNat) (hg : g.toNa
   obtain ⟨s1, s2, s3, s4⟩ := setRec_spec h hg (f := 3) (by decide) v
   refine ⟨⟨s1, fun c' f h1 h2 => s2 _ _ h1 (by omega), fun g' f hf => ?_, s4⟩,
     fun c' h1 => by rw [headOf, s2 _ _ h1 (by decide), headOf], ?_, ?_⟩
-  · rw [s3 _ _ (by omega), if_neg (by simp; omega)]
-  · funext g'; rw [nextOf, s3 _ _ (by decide), if_neg (by simp), nextOf]
+  · rw [s3 _ _ (by omega), ite_eq_right (by simp; omega)]
+  · funext g'; rw [nextOf, s3 _ _ (by decide), ite_eq_right (by simp), nextOf]
   · funext g'
     rw [prevOf, s3 _ _ (by decide), upd]
     by_cases e : g' = g.toNat
-    · rw [if_pos ⟨e, rfl⟩, if_pos e]
-    · rw [if_neg (fun x => e x.1), if_neg e, prevOf]
+    · rw [ite_eq_left ⟨e, rfl⟩, ite_eq_left e]
+    · rw [ite_eq_right (fun x => e x.1), ite_eq_right e, prevOf]
 
 theorem upd_lt {f : Nat → Nat} {a v n : Nat} (h : ∀ g < n, f g < n) (hv : v < n) :
     ∀ g < n, upd f a v g < n := by
@@ -129,10 +129,10 @@ theorem setAfter_spec {m : Mem} {e c pv nx : UInt64} (h : Space m e.toNat) (hc :
   unfold setAfter
   by_cases h0 : pv = 0
   · have h0' := eq_zero_iff.mp h0
-    simp only [if_pos h0, h0', and_true, if_true]
+    simp only [ite_eq_left h0, h0', and_true, ite_true]
     exact setHead_spec h hc nx
   · have h0' : ¬ pv.toNat = 0 := fun x => h0 (eq_zero_iff.mpr x)
-    simp only [if_neg h0, h0', and_false, if_false]
+    simp only [ite_eq_right h0, h0', and_false, ite_false]
     exact setNext_spec h hp nx
 
 theorem setBefore_spec {m : Mem} {e nx pv : UInt64} (h : Space m e.toNat)
@@ -144,10 +144,10 @@ theorem setBefore_spec {m : Mem} {e nx pv : UInt64} (h : Space m e.toNat)
   unfold setBefore
   by_cases h0 : nx = 0
   · have h0' := eq_zero_iff.mp h0
-    simp only [if_pos h0, h0', if_true]
+    simp only [ite_eq_left h0, h0', ite_true]
     exact ⟨.refl .., fun _ _ => trivial, trivial, trivial⟩
   · have h0' : ¬ nx.toNat = 0 := fun x => h0 (eq_zero_iff.mpr x)
-    simp only [if_neg h0, h0', if_false]
+    simp only [ite_eq_right h0, h0', ite_false]
     exact setPrev_spec h hn pv
 
 /-- Takes page `g` out of the list of class `c`. -/

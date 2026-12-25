@@ -241,14 +241,14 @@ previous, so size-class rounding wastes < 50% (the headline §9.4 fragmentation 
 theorem spacingStep_le_two {a b : SizeClassRow} (h : spacingStep a b) : b.size ≤ 2 * a.size := by
   unfold spacingStep at h
   by_cases h1 : b.size ≤ 48
-  · rw [if_pos h1] at h; omega
-  · rw [if_neg h1] at h
+  · rw [ite_eq_left h1] at h; omega
+  · rw [ite_eq_right h1] at h
     by_cases h2 : b.size ≤ 128
-    · rw [if_pos h2] at h; omega
-    · rw [if_neg h2] at h
+    · rw [ite_eq_left h2] at h; omega
+    · rw [ite_eq_right h2] at h
       by_cases h3 : b.size ≤ 1024
-      · rw [if_pos h3] at h; omega
-      · rw [if_neg h3] at h; omega
+      · rw [ite_eq_left h3] at h; omega
+      · rw [ite_eq_right h3] at h; omega
 
 /-- **§9.4 holds for the emitted tuned table.** Given the generator-checked spacing gate
 (`spacingOkB`, evaluated by `lake exe check`), every adjacent pair of *shipped* classes

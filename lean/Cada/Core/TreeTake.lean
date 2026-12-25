@@ -19,8 +19,8 @@ theorem refresh_other (m : Mem) (a j k l : UInt64) (h : Room m a.toNat l.toNat)
   | case1 m j k h hj hk _ _ _ h0 _ _ ih =>
     have hlt := (hj.up hk).2.2.lt
     have ej := (hj.up hk).2.1
-    rw [refresh, dif_pos hk, ih, Mem.read_set, if_neg (by omega)]
-  | case2 m j k h hj hk => rw [refresh, dif_neg hk]
+    rw [refresh, dite_eq_left hk, ih, Mem.read_set, ite_eq_right (by omega)]
+  | case2 m j k h hj hk => rw [refresh, dite_eq_right hk]
 
 theorem edit_other (m : Mem) (a j k l kind : UInt64) (h : Room m a.toNat l.toNat)
     (hj : InTree j.toNat k.toNat l.toNat) {q : Nat}
@@ -30,19 +30,21 @@ theorem edit_other (m : Mem) (a j k l kind : UInt64) (h : Room m a.toNat l.toNat
   have hlt := hj.lt
   unfold edit
   split
-  · rw [Mem.read_set, if_neg (by omega)]
+  · rw [Mem.read_set, ite_eq_right (by omega)]
   split
-  · rw [Mem.read_set, if_neg (by omega)]
+  · rw [Mem.read_set, ite_eq_right (by omega)]
   next hk =>
     have hh := hj.halfAddrs h hk
     have hk' : 0 < k.toNat := Nat.pos_of_ne_zero fun e => hk (UInt64.toNat_inj.mp (by simpa using e))
     have h1 := (hj.halves hk').1.lt
     have h2 := (hj.halves hk').2.lt
     split
-    · simp only [Mem.read_set]; rw [if_neg (by omega), if_neg (by omega), if_neg (by omega)]
+    · simp only [Mem.read_set]; rw [ite_eq_right (by omega), ite_eq_right (by omega),
+        ite_eq_right (by omega)]
     split
-    · simp only [Mem.read_set]; rw [if_neg (by omega), if_neg (by omega), if_neg (by omega)]
-    · rw [Mem.read_set, if_neg (by omega)]
+    · simp only [Mem.read_set]; rw [ite_eq_right (by omega), ite_eq_right (by omega),
+        ite_eq_right (by omega)]
+    · rw [Mem.read_set, ite_eq_right (by omega)]
 
 /-- A word of no tree, and not the status. -/
 def Outside (m : Mem) (q : Nat) : Prop :=
@@ -52,7 +54,7 @@ theorem commit_other (p : BlockTree) (kind off ord : UInt64) {q : Nat} (hq : Out
     (commit p kind off ord).mem.read q = p.mem.read q := by
   have h0 := hq.1
   have st : ∀ (m : Mem) (h : 4 ≤ m.size) (v : UInt64), (status m h v).read q = m.read q := by
-    intro m h v; rw [status, Mem.read_set, if_neg (by simp; omega)]
+    intro m h v; rw [status, Mem.read_set, ite_eq_right (by simp; omega)]
   unfold commit
   simp only
   split
@@ -69,7 +71,7 @@ theorem commit_other (p : BlockTree) (kind off ord : UInt64) {q : Nat} (hq : Out
     split
     · split
       · split
-        · rw [st, refresh_other _ _ _ _ _ _ _ hq, edit_other _ _ _ _ _ _ _ _ hq]
+        · exact (st _ _ _).trans ((refresh_other _ _ _ _ _ _ _ hq).trans (edit_other _ _ _ _ _ _ _ _ hq))
         · exact st ..
       · exact st ..
     · exact st ..

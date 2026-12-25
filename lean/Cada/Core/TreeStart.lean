@@ -95,7 +95,7 @@ theorem survey_spec {m : Mem} {mn n : UInt64} (h : 6 + 3 * n.toNat ≤ m.size)
   induction r, at_, last using survey.induct (m := m) (mn := mn) (n := n) (h := h) (hn := hn) with
   | case1 r at_ last hr hr' e e' x o hc ih =>
     intro hrn hall hat hlast
-    rw [survey, dif_pos hr, if_pos hc]
+    rw [survey, dite_eq_left hr, ite_eq_left hc]
     have er : (r + 1).toNat = r.toNat + 1 := by rw [UInt64.toNat_add]; simp; omega
     have ex : x.toNat = offsetOf m r.toNat := by simp only [x, Mem.get_eq, e]; rfl
     have eo : o.toNat = orderIn m r.toNat := by simp only [o, Mem.get_eq, e']; rfl
@@ -129,7 +129,7 @@ theorem survey_spec {m : Mem} {mn n : UInt64} (h : 6 + 3 * n.toNat ≤ m.size)
       omega
   | case2 r at_ last hr hr' e e' x o hc =>
     intro hrn hall hat hlast
-    rw [survey, dif_pos hr, if_neg hc]
+    rw [survey, dite_eq_left hr, ite_eq_right hc]
     refine .inl ⟨rfl, r.toNat, hr', fun hok => hc ?_⟩
     have ex : x.toNat = offsetOf m r.toNat := by simp only [x, Mem.get_eq, e]; rfl
     have eo : o.toNat = orderIn m r.toNat := by simp only [o, Mem.get_eq, e']; rfl
@@ -147,7 +147,7 @@ theorem survey_spec {m : Mem} {mn n : UInt64} (h : 6 + 3 * n.toNat ≤ m.size)
     intro hrn hall hat hlast
     have hr' : ¬ r.toNat < n.toNat := hr
     have er : r.toNat = n.toNat := by omega
-    rw [survey, dif_neg hr]
+    rw [survey, dite_eq_right hr]
     rw [er] at hat hall
     exact .inr ⟨hat, hall⟩
 
@@ -169,18 +169,18 @@ theorem wipe_spec (m : Mem) (at_ stop : UInt64) (h : stop.toNat ≤ m.size) :
   | case1 m at_ h hk hk' ih =>
     have := stop.toNat_lt
     have e : (at_ + 1).toNat = at_.toNat + 1 := by rw [UInt64.toNat_add]; simp; omega
-    rw [wipe, dif_pos hk]
+    rw [wipe, dite_eq_left hk]
     refine ⟨by rw [ih.1, Mem.size_set], fun q => ?_⟩
     rw [ih.2, Mem.read_set, e]
     by_cases h1 : q = at_.toNat
-    · subst h1; rw [if_neg (by omega), if_pos rfl, if_pos (by omega)]
+    · subst h1; rw [ite_eq_right (by omega), ite_eq_left rfl, ite_eq_left (by omega)]
     · by_cases h2 : at_.toNat + 1 ≤ q ∧ q < stop.toNat
-      · rw [if_pos h2, if_pos (by omega)]
-      · rw [if_neg h2, if_neg h1, if_neg (by omega)]
+      · rw [ite_eq_left h2, ite_eq_left (by omega)]
+      · rw [ite_eq_right h2, ite_eq_right h1, ite_eq_right (by omega)]
   | case2 m at_ h hk =>
     have hk' : ¬ at_.toNat < stop.toNat := hk
-    rw [wipe, dif_neg hk]
-    exact ⟨rfl, fun q => by rw [if_neg (by omega)]⟩
+    rw [wipe, dite_eq_right hk]
+    exact ⟨rfl, fun q => by rw [ite_eq_right (by omega)]⟩
 
 /-- What is known while the trees are written: `m0` is the caller's memory, and
 the first `r` roots are done. -/
@@ -246,7 +246,7 @@ theorem Laid.next {m0 m : Mem} {mn n r l at_ stop : UInt64} (hf : Fit m0 mn n)
   have low : ∀ q, q < 6 + 3 * n.toNat → q ≠ 8 + 3 * r.toNat → q ≠ 7 + 3 * r.toNat →
       (layOne m r l at_ stop b1 b2 b3 b4).read q = m.read q := by
     intro q q1 q2 q3
-    rw [rd, if_neg (by omega), if_neg (by omega), if_neg q2, if_neg q3]
+    rw [rd, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right q2, ite_eq_right q3]
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · simp only [layOne, Mem.size_set, (wipe_spec ..).1]; exact hl.size
   · intro q hq; rw [low q (by omega) (by omega) (by omega)]; exact hl.head q hq
@@ -255,29 +255,31 @@ theorem Laid.next {m0 m : Mem} {mn n r l at_ stop : UInt64} (hf : Fit m0 mn n)
   · intro s hs
     unfold levelOf
     by_cases e : s = r.toNat
-    · subst e; rw [rd, if_neg (by omega), if_neg (by omega), if_neg (by omega), if_pos rfl, el]
+    · subst e; rw [rd, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega),
+        ite_eq_left rfl, el]
     · rw [low _ (by omega) (by omega) (by omega)]; exact hl.level s (by omega)
   · intro s hs
     unfold baseOf
     by_cases e : s = r.toNat
-    · subst e; rw [rd, if_neg (by omega), if_neg (by omega), if_pos rfl, ea]
+    · subst e; rw [rd, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_left rfl, ea]
     · rw [low _ (by omega) (by omega) (by omega)]; exact hl.base s (by omega)
   · intro s hs
     by_cases e : s = r.toNat
     · subst e
       rw [← ea, ← el]
       refine ⟨?_, fun d hd0 hd j hj => ?_⟩
-      · rw [rd, if_pos rfl, nodeWord]; simp
+      · rw [rd, ite_eq_left rfl, nodeWord]; simp
       · have hj' := Under.lt ⟨d, hd, hj⟩
         have hj1 : j ≠ 1 := by
           rintro rfl
           have := Nat.div_lt_self (n := 1) (by decide) (Nat.one_lt_two_pow (by omega : d ≠ 0)); omega
-        rw [rd, if_neg (by omega), if_pos (by omega)]
+        rw [rd, ite_eq_right (by omega), ite_eq_left (by omega)]
     · refine (hl.holds s (by omega)).frame fun j hj => ?_
       have hj' := hj.lt
       have hsb := placeOf_le m0 mn.toNat n.toNat s fun s' hs' => (hf.roots s' (by omega)).2.2.1
       have := placeOf_mono m0 mn.toNat n.toNat (r := s) (s := r.toNat) (by omega)
-      rw [rd, if_neg (by omega), if_neg (by omega), if_neg (by omega), if_neg (by omega)]
+      rw [rd, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega),
+        ite_eq_right (by omega)]
 
 /-- Where `lay` stands before root `r`. -/
 def Laying (m0 m : Mem) (mn n r at_ : UInt64) : Prop :=
@@ -358,7 +360,7 @@ theorem lay_spec {mn n : UInt64} {m0 : Mem} (m : Mem) (r at_ : UInt64)
   induction m, r, at_, h using lay.induct (mn := mn) (n := n) with
   | case1 m r at_ h hr hr' f l el ih =>
     intro hl
-    rw [lay, dif_pos hr]
+    rw [lay, dite_eq_left hr]
     have hfew := hl.1.few
     have er : (r + 1).toNat = r.toNat + 1 := by rw [UInt64.toNat_add]; simp; omega
     refine ih ⟨hl.1, ?_, by omega, ?_, hl.2.2.2.2⟩
@@ -370,7 +372,7 @@ theorem lay_spec {mn n : UInt64} {m0 : Mem} (m : Mem) (r at_ : UInt64)
   | case2 m r at_ h hr =>
     intro hl
     have hr' : ¬ r.toNat < n.toNat := hr
-    rw [lay, dif_neg hr]
+    rw [lay, dite_eq_right hr]
     have : r.toNat = n.toNat := by have := hl.2.2.1; omega
     rw [← this]; exact this ▸ hl.2.1
 
@@ -500,7 +502,7 @@ theorem startMem_spec (mn n len : UInt64) (s : Roots len) :
   have hs := s.room; have hh := s.head; have hz := s.small
   by_cases h1 : n ≤ 65536
   rotate_left
-  · refine .inr (.inl ⟨by unfold startMem; simp only; rw [dif_neg h1, read_status], ?_⟩)
+  · refine .inr (.inl ⟨by unfold startMem; simp only; rw [dite_eq_right h1, read_status], ?_⟩)
     rintro ⟨_, h2, _⟩
     exact h1 (by rw [UInt64.le_iff_toNat_le]; simpa [c, configIn] using h2)
   have h1' : n.toNat ≤ 65536 := h1
@@ -513,18 +515,18 @@ theorem startMem_spec (mn n len : UInt64) (s : Roots len) :
     have hle : 6 + 3 * n.toNat ≤ wordsOf c := by rw [hw, placeOf_sum]; omega
     refine .inr (.inr ?_)
     have e : startMem mn n len s = tooLittle s.mem (by omega) (6 + (n + n + n)) := by
-      unfold startMem; simp only; rw [dif_pos h1, dif_neg h2]
+      unfold startMem; simp only; rw [dite_eq_left h1, dite_eq_right h2]
     rw [e]
     refine ⟨by simp [tooLittle, Mem.read_set], by omega, ?_, ?_⟩ <;>
       simp only [tooLittle, Mem.read_set, UInt64.reduceToNat] <;>
-      rw [if_neg (by decide), if_pos trivial, et] <;> omega
+      rw [ite_eq_right (by decide), ite_eq_left trivial, et] <;> omega
   have h2' : (6 + (n + n + n)).toNat ≤ len.toNat := h2
   have sv := survey_spec (m := s.mem) (mn := mn) (n := n) (by omega) h1' 0 (6 + (n + n + n)) 0
     (by simp) (fun s h => absurd h (by simp)) (by simp [et, placeOf]) (fun h => absurd h (by simp))
   rcases sv with ⟨h3, r, hr, hbad⟩ | ⟨h3, hok⟩
   · refine .inr (.inl ⟨?_, fun hc => hbad ((rootOk_iff h1').mpr hc r hr)⟩)
     unfold startMem; simp only
-    rw [dif_pos h1, dif_pos h2, dif_pos h3, read_status]
+    rw [dite_eq_left h1, dite_eq_left h2, dite_eq_left h3, read_status]
   have h30 : ¬ survey s.mem mn n 0 (6 + (n + n + n)) 0 (by omega) h1' = 0 := by
     intro e; rw [e, placeOf_sum] at h3; simp at h3; omega
   by_cases h4 : survey s.mem mn n 0 (6 + (n + n + n)) 0 (by omega) h1' ≤ len
@@ -533,11 +535,12 @@ theorem startMem_spec (mn n len : UInt64) (s : Roots len) :
     refine .inr (.inr ?_)
     have e : startMem mn n len s = tooLittle s.mem (by omega)
         (survey s.mem mn n 0 (6 + (n + n + n)) 0 (by omega) h1') := by
-      unfold startMem; simp only; rw [dif_pos h1, dif_pos h2, dif_neg h30, dif_neg h4]
+      unfold startMem; simp only; rw [dite_eq_left h1, dite_eq_left h2, dite_eq_right h30,
+        dite_eq_right h4]
     rw [e]
     refine ⟨by simp [tooLittle, Mem.read_set], by omega, ?_, ?_⟩ <;>
       simp only [tooLittle, Mem.read_set, UInt64.reduceToNat] <;>
-      rw [if_neg (by decide), if_pos trivial] <;> omega
+      rw [ite_eq_right (by decide), ite_eq_left trivial] <;> omega
   have h4' : (survey s.mem mn n 0 (6 + (n + n + n)) 0 (by omega) h1').toNat ≤ len.toNat := h4
   have hf : Fit s.mem mn n := ⟨h1', hok, by omega⟩
   have hl : Laying s.mem s.mem mn n 0 (6 + (n + n + n)) := by
@@ -548,7 +551,7 @@ theorem startMem_spec (mn n len : UInt64) (s : Roots len) :
   obtain ⟨m, hm⟩ : ∃ m, m = startMem mn n len s := ⟨_, rfl⟩
   have e := hm
   unfold startMem at e; simp only at e
-  rw [dif_pos h1, dif_pos h2, dif_neg h30, dif_pos h4] at e
+  rw [dite_eq_left h1, dite_eq_left h2, dite_eq_right h30, dite_eq_left h4] at e
   rw [← hm]
   have es : m.size = s.mem.size := by rw [e]; simpa using L.size
   have r0 : m.read 0 = 0 := by rw [e]; simp [Mem.read_set]
@@ -556,7 +559,7 @@ theorem startMem_spec (mn n len : UInt64) (s : Roots len) :
   have r5 : m.read 5 = n := by rw [e]; simp [Mem.read_set]
   have rq : ∀ q, 6 ≤ q → m.read q = (lay s.mem mn n 0 (6 + (n + n + n)) ⟨_, hl⟩).read q := by
     intro q hq; rw [e]; simp only [Mem.read_set, UInt64.reduceToNat]
-    rw [if_neg (by omega), if_neg (by omega), if_neg (by omega)]
+    rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)]
   clear e hm
   have en : count m = n.toNat := by unfold count; rw [r5]
   have em : minOf m = mn.toNat := by unfold minOf; rw [r4]

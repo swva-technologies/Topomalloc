@@ -83,9 +83,9 @@ theorem name_spec {m : Mem} {e g y c : UInt64} (h : Space m e.toNat)
     intro q
     simp only [name, setRec, Mem.read_set, a0.1, a1.1]; rfl
   refine ⟨⟨by simp [name, setRec], fun q h1 _ => ?_⟩, ?_, ?_⟩
-  · rw [key, if_neg (by omega), if_neg (by omega)]
-  · rw [recOf, key, if_neg (by omega), if_pos rfl]
-  · rw [recOf, key, if_pos rfl]
+  · rw [key, ite_eq_right (by omega), ite_eq_right (by omega)]
+  · rw [recOf, key, ite_eq_right (by omega), ite_eq_left rfl]
+  · rw [recOf, key, ite_eq_left rfl]
 
 /-- Writes the words of a page that starts a slab of `n` slots, all free. -/
 @[inline] def fresh (m : Mem) (e g y c n : UInt64) (h : Space m e.toNat)
@@ -138,22 +138,23 @@ theorem fresh_spec {m : Mem} {e g y c n : UInt64} (h : Space m e.toNat)
   have o : Only m (fresh m e g y c n h hg hb) e.toNat b := by
     refine ⟨fr.1.trans hsz, fun q h4 h5 => ?_⟩
     rw [bitsOf_add] at h5
-    rw [fresh, fr.2 q, if_neg (by rw [hbs, ew]; simp only [UInt64.toNat_zero]; omega), key,
-      if_neg (by omega), if_neg (by omega), if_neg (by omega)]
+    rw [fresh, fr.2 q, ite_eq_right (by rw [hbs, ew]; simp only [UInt64.toNat_zero]; omega), key,
+      ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)]
   have sm := h.same (o.spec h hbl).1
   have rd : ∀ f < 3, recOf (fresh m e g y c n h hg hb) e.toNat (pageAt m b.offset) f =
       (setRec (name m e g y c h hg) e g 2 0 h2 hg (by decide)).read
         (e.toNat + 2561 + 5 * g.toNat + f) := by
     intro f hf
-    rw [recOf, fresh, fr.2, ← eg, if_neg]
+    rw [recOf, fresh, fr.2, ← eg, ite_eq_right]
     rw [es]; unfold bitsOf; omega
   refine ⟨o, ?_, ?_, ?_, ?_⟩
   · rw [sm.page]; show (recOf _ _ (pageAt m b.offset) 0).toNat = _
-    rw [rd 0 (by decide), key, if_neg (by omega), if_neg (by omega), if_pos rfl]; exact ey
+    rw [rd 0 (by decide), key, ite_eq_right (by omega), ite_eq_right (by omega),
+      ite_eq_left rfl]; exact ey
   · rw [sm.page]; show (recOf _ _ (pageAt m b.offset) 1).toNat = _
-    rw [rd 1 (by decide), key, if_neg (by omega), if_pos rfl]
+    rw [rd 1 (by decide), key, ite_eq_right (by omega), ite_eq_left rfl]
   · rw [sm.page]; show (recOf _ _ (pageAt m b.offset) 2).toNat = _
-    rw [rd 2 (by decide), key, if_pos rfl]
+    rw [rd 2 (by decide), key, ite_eq_left rfl]
     simp [Cada.Pool.State.liveCount, List.countP_replicate, Cada.Pool.Slot.isLive]
   · rw [sm.page]
     show Slots _ (bitsOf _ _ (pageAt m b.offset)) _ _
@@ -198,7 +199,7 @@ theorem takeBlock_spec {m : Mem} {e : Nat} {s : State} (r : Repr m e s) (k : UIn
   have sm : Same m m' := ⟨kp.size, k4, pageAt_same k3 k4 k5⟩
   unfold BlockTree.takeReply at ht
   by_cases h0 : m'.read 0 = 0
-  · rw [if_pos (by simpa [m', takeBlock] using congrArg UInt64.toNat h0)] at ht
+  · rw [ite_eq_left (by simpa [m', takeBlock] using congrArg UInt64.toNat h0)] at ht
     simp only [hst] at ht
     have hsp := Cada.BlockTree.take_spec r.inv.2.1 k.toNat
     rw [ht] at hsp
@@ -210,7 +211,7 @@ theorem takeBlock_spec {m : Mem} {e : Nat} {s : State} (r : Repr m e s) (k : UIn
     · cases e'; exact ht
     · have := hsp.2.2.2.2.2
       rw [← h3]; exact this
-  · rw [if_neg (by
+  · rw [ite_eq_right (by
       intro x; exact h0 (UInt64.toNat_inj.mp (by simpa [m', takeBlock] using x)))] at ht
     simp only [hst] at ht
     refine .inr ⟨h0, ?_, _, ht.1⟩
@@ -407,19 +408,19 @@ theorem fitOut_spec {m : Mem} {e g y c n pv : UInt64} (h : Space m e.toNat)
     (funext fun g' => congrArg UInt64.toNat (rp g' 3)).trans i5
   have n3 : ∀ c' < 512, headOf (fitOut m e g y c n pv h l hc hp ⟨b, r⟩) e.toNat c' = _ :=
     fun c' hc' => (congrArg UInt64.toNat ((rw' c' 4 hc' (by decide)).trans
-      (if_neg (by simp)))).trans (i3 c' hc')
+      (ite_eq_right (by simp)))).trans (i3 c' hc')
   have s1 := ha.same i1.low
   have s2 := hb.same lw
   refine ⟨by simp [fitOut, answer, Mem.read_set], (o1.trans i1.low).trans lw, ?_, ?_,
     ?_, ?_, ?_, ?_⟩
   · intro c' f hc' hf
-    rw [rw' c' f hc' (by omega), if_neg (by omega), i1.row c' f hc' (by omega)]
+    rw [rw' c' f hc' (by omega), ite_eq_right (by omega), i1.row c' f hc' (by omega)]
     exact o2 c' f hc' (by omega)
   · intro c' hc'
     rw [rw' c' 3 hc' (by decide), i1.row c' 3 hc' (by decide), o2 c' 3 hc' (by decide)]
     by_cases ec : c' = c.toNat
-    · rw [if_pos ⟨ec, rfl⟩, if_pos ec, ec]
-    · rw [if_neg (fun x => ec x.1), if_neg ec]
+    · rw [ite_eq_left ⟨ec, rfl⟩, ite_eq_left ec, ec]
+    · rw [ite_eq_right (fun x => ec x.1), ite_eq_right ec]
   · refine ⟨fun c' hc' => ?_, fun g' hg' => ?_, fun g' hg' => ?_⟩
     · rw [n3 c' hc', ← i3 c' hc']; exact i2.head c' hc'
     · rw [n2, ← i5]; exact i2.prev g' hg'
@@ -476,7 +477,7 @@ def addSlab (m : Mem) (e c pv : UInt64) (h : ∃ s, Repr m e.toNat s) (hc : c.to
       · have hk : k.toNat = s.config.slabOrder c.toNat := by
           simp only [k, getRow_eq]; exact (r.cls _ hc).order
         have := t.ready r (c := c) (y := y) hc hk (by simp [y, q])
-        exact ⟨_, by simpa only [getRow_eq] using this⟩
+        rw [getRow_eq]; exact ⟨_, this⟩
       · exact absurd (by simpa using h0) h1)
   else status q (by omega) 3
 
@@ -509,7 +510,7 @@ theorem addSlab_spec {m : Mem} {e c pv : UInt64} {s : State} (r : Repr m e.toNat
     have fo := fitOut_spec (pv := pv) t.space (t.links r.links) hc hp hrd
     have em : m' = fitOut _ e _ _ c _ pv t.space (t.links r.links) hc hp ⟨_, hrd⟩ := by
       simp only [m', addSlab]
-      rw [dif_pos (by simpa using h0)]
+      rw [dite_eq_left (by simpa using h0)]
       simp only [Mem.get_eq, getRow_eq, UInt64.reduceToNat]
     rw [← em] at fo
     have hstep := t.step hk
@@ -601,7 +602,7 @@ theorem addSlab_spec {m : Mem} {e c pv : UInt64} {s : State} (r : Repr m e.toNat
       have := r'.space.six; have := r'.space.size; omega
     have em : m' = status (takeBlock m r.space.tree (getRow m e c 0 r.space hc (by decide))) h4 3 := by
       simp only [m', addSlab]
-      rw [dif_neg (by simpa using h0)]
+      rw [dite_eq_right (by simpa using h0)]
     have hq := status_quiet h4 3
     have kp := (r.space.keeps (take_keeps ⟨m, r.space.tree⟩ (getRow m e c 0 r.space hc (by decide)))
       (take ⟨m, r.space.tree⟩ _).wf).2.1

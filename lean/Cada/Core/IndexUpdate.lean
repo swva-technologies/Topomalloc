@@ -24,16 +24,16 @@ theorem Level.update {n K : Nat} {P P' : Nat → UInt64} {q q' : Nat → Bool} {
   rw [hP k hk]
   by_cases hki : k = i / 64
   · subst hki
-    rw [if_pos rfl, hw b hb]
+    rw [ite_eq_left rfl, hw b hb]
     by_cases hbi : b = i % 64
     · subst hbi
-      rw [if_pos rfl, show 64 * (i / 64) + i % 64 = i by omega]
+      rw [ite_eq_left rfl, show 64 * (i / 64) + i % 64 = i by omega]
       simp [hi]
-    · rw [if_neg hbi, h _ hk b hb]
+    · rw [ite_eq_right hbi, h _ hk b hb]
       by_cases hn : 64 * (i / 64) + b < n
       · rw [hq _ hn (by omega)]
       · simp [hn]
-  · rw [if_neg hki, h k hk b hb]
+  · rw [ite_eq_right hki, h k hk b hb]
     by_cases hn : 64 * k + b < n
     · rw [hq _ hn (by omega)]
     · simp [hn]
@@ -98,20 +98,27 @@ theorem toNat_shift6 (x : UInt64) : (x >>> (6 : UInt64)).toNat = x.toNat / 64 :=
 theorem toNat_shift12 (x : UInt64) : (x >>> (12 : UInt64)).toNat = x.toNat / 64 / 64 := by
   simp [Nat.shiftRight_eq_div_pow, Nat.div_div_eq_div_mul]
 
-/-- Marks slot `i` as not free. -/
-@[inline] def dropSlot (m : Mem) {cap : Nat} {free : Nat → Bool} (h : Index m cap free)
-    (i : UInt64) (hi : i.toNat < cap) : Mem :=
+/-- The words of slot `i` are inside the memory. -/
+theorem HasSlot.places {m : Mem} {i : UInt64} (h : HasSlot m i) :
+    (21 + m.read 2 + (i >>> (6 : UInt64))).toNat < m.size ∧
+      (5 + (i >>> (12 : UInt64))).toNat < 21 ∧ 21 < m.size := by
+  obtain ⟨_, _, h, hi⟩ := h
   have hl := h.leaf_place hi
   have hk := h.mid_place hi
-  have hs := h.size_gt
+  exact ⟨by omega, by omega, h.size_gt⟩
+
+/-- Marks slot `i` as not free. -/
+@[inline] def dropSlot (m : Mem) (i : UInt64) (h : HasSlot m i) : Mem :=
+  have ⟨hl, hk, hs⟩ := h.places
   let a := 21 + m.get 2 (by simp; omega) + (i >>> (6 : UInt64))
   have ha : a.toNat < m.size := by simp only [a, Mem.get_eq, UInt64.reduceToNat]; omega
   let leaf := m.get a ha ^^^ single (i &&& 63)
   let m1 := m.set a leaf ha
   if leaf = 0 then
     let k := 5 + (i >>> (12 : UInt64))
-    let mid := m1.get k (by simp [m1, k]; omega) ^^^ single ((i >>> (6 : UInt64)) &&& 63)
-    let m2 := m1.set k mid (by simp [m1, k]; omega)
+    have hm : k.toNat < m1.size := by simp only [m1, k, Mem.size_set]; omega
+    let mid := m1.get k hm ^^^ single ((i >>> (6 : UInt64)) &&& 63)
+    let m2 := m1.set k mid hm
     if mid = 0 then
       m2.set 4 (m2.get 4 (by simp [m2, m1]; omega) ^^^ single (i >>> (12 : UInt64)))
         (by simp [m2, m1]; omega)
@@ -119,19 +126,17 @@ theorem toNat_shift12 (x : UInt64) : (x >>> (12 : UInt64)).toNat = x.toNat / 64 
   else m1
 
 /-- Marks slot `i` as free. -/
-@[inline] def raiseSlot (m : Mem) {cap : Nat} {free : Nat → Bool} (h : Index m cap free)
-    (i : UInt64) (hi : i.toNat < cap) : Mem :=
-  have hl := h.leaf_place hi
-  have hk := h.mid_place hi
-  have hs := h.size_gt
+@[inline] def raiseSlot (m : Mem) (i : UInt64) (h : HasSlot m i) : Mem :=
+  have ⟨hl, hk, hs⟩ := h.places
   let a := 21 + m.get 2 (by simp; omega) + (i >>> (6 : UInt64))
   have ha : a.toNat < m.size := by simp only [a, Mem.get_eq, UInt64.reduceToNat]; omega
   let leaf := m.get a ha
   let m1 := m.set a (leaf ||| single (i &&& 63)) ha
   if leaf = 0 then
     let k := 5 + (i >>> (12 : UInt64))
-    let mid := m1.get k (by simp [m1, k]; omega)
-    let m2 := m1.set k (mid ||| single ((i >>> (6 : UInt64)) &&& 63)) (by simp [m1, k]; omega)
+    have hm : k.toNat < m1.size := by simp only [m1, k, Mem.size_set]; omega
+    let mid := m1.get k hm
+    let m2 := m1.set k (mid ||| single ((i >>> (6 : UInt64)) &&& 63)) hm
     if mid = 0 then
       m2.set 4 (m2.get 4 (by simp [m2, m1]; omega) ||| single (i >>> (12 : UInt64)))
         (by simp [m2, m1]; omega)
@@ -164,39 +169,40 @@ theorem Index.update {m m' : Mem} {cap : Nat} {free free' : Nat → Bool} (h : I
   have hj : i / 64 < wordsFor cap := by unfold wordsFor; omega
   obtain ⟨L1, L2, L3⟩ := h.levels
   refine ⟨.of_levels h.pos hle (hs ▸ h.room) ?_ ?_ ?_ ?_, hs, ?_⟩
-  · rw [hr, if_neg (by omega), if_neg (by omega), if_neg (by omega)]; exact h.stored
+  · rw [hr, ite_eq_right (by omega), ite_eq_right (by omega),
+      ite_eq_right (by omega)]; exact h.stored
   · refine L1.update hi (w := l) (fun k hk => ?_) hl hf
     simp only [hr]
     by_cases e : k = i / 64
     · subst e; simp
-    · rw [if_neg (by omega), if_neg (by omega), if_neg (by omega), if_neg e]
+    · rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right e]
   · refine L2.update hj (w := w) (fun k hk => ?_) (fun b hb => ?_) (fun j hj' hne => ?_)
     · simp only [hr]
-      rw [if_neg (by omega)]
+      rw [ite_eq_right (by omega)]
       by_cases e : k = i / 64 / 64
       · subst e; simp
-      · rw [if_neg (by omega), if_neg (by omega), if_neg e]
+      · rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right e]
     · rw [hw b hb]; simp [hr]
     · simp only [hr]
-      rw [if_neg (by omega), if_neg (by omega), if_neg (by omega)]
+      rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)]
   · refine L3.update (i := i / 64 / 64) (by omega) (w := t) (fun k hk => ?_) (fun b hb => ?_)
       (fun j hj' hne => ?_)
     · simp only [hr]
-      rw [if_neg (by omega), if_neg (by omega)]
-      simp only [if_true]
-      rw [if_pos (by omega)]
+      rw [ite_eq_right (by omega), ite_eq_right (by omega)]
+      simp only [ite_true]
+      rw [ite_eq_left (by omega)]
     · rw [ht b hb, show i / 64 / 64 % 64 = i / 64 / 64 by omega]
       simp only [hr]
-      rw [if_neg (show ¬ 5 + i / 64 / 64 = 21 + cap + i / 64 by omega)]
-      simp only [if_true]
+      rw [ite_eq_right (show ¬ 5 + i / 64 / 64 = 21 + cap + i / 64 by omega)]
+      simp only [ite_true]
     · simp only [hr]
-      rw [if_neg (by omega), if_neg (by omega), if_neg (by omega)]
+      rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)]
   · intro x h1 h2
-    rw [hr, if_neg (by omega), if_neg (by omega), if_neg (by omega)]
+    rw [hr, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)]
 
 theorem dropSlot_spec {m : Mem} {cap : Nat} {free : Nat → Bool} (h : Index m cap free)
     (i : UInt64) (hi : i.toNat < cap) (hf : free i.toNat = true) :
-    Updated m (dropSlot m h i hi) cap (fun j => free j && decide (j ≠ i.toNat)) := by
+    Updated m (dropSlot m i ⟨cap, free, h, hi⟩) cap (fun j => free j && decide (j ≠ i.toNat)) := by
   have hle := h.le
   have hwd := h.words
   obtain ⟨pa, ps, pw⟩ := h.leaf_place hi
@@ -239,7 +245,7 @@ theorem dropSlot_spec {m : Mem} {cap : Nat} {free : Nat → Bool} (h : Index m c
   unfold dropSlot
   simp only [Mem.get_eq, UInt64.reduceToNat, Mem.read_set, pa, pk]
   simp only [show ¬ 5 + i.toNat / 64 / 64 = 21 + cap + i.toNat / 64 by omega,
-    show ¬ 4 = 5 + i.toNat / 64 / 64 by omega, show ¬ 4 = 21 + cap + i.toNat / 64 by omega, if_false]
+    show ¬ 4 = 5 + i.toNat / 64 / 64 by omega, show ¬ 4 = 21 + cap + i.toNat / 64 by omega, ite_false]
   split
   next z =>
     split
@@ -249,23 +255,24 @@ theorem dropSlot_spec {m : Mem} {cap : Nat} {free : Nat → Bool} (h : Index m c
       simp only [Mem.read_set, UInt64.reduceToNat, pa, pk]
       by_cases x1 : x = 4
       · subst x1
-        rw [if_pos rfl, if_neg (by omega), if_neg (by omega), if_pos rfl]
-      · rw [if_neg x1, if_neg x1]
+        rw [ite_eq_left rfl, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_left rfl]
+      · rw [ite_eq_right x1, ite_eq_right x1]
         by_cases x2 : x = 5 + i.toNat / 64 / 64
-        · subst x2; rw [if_pos rfl, if_neg (by omega), if_pos rfl]
-        · rw [if_neg x2, if_neg x2]
+        · subst x2; rw [ite_eq_left rfl, ite_eq_right (by omega), ite_eq_left rfl]
+        · rw [ite_eq_right x2, ite_eq_right x2]
     next z' =>
       refine h.update hi (l := _) (w := _) (t := m.read 4) (by simp) (fun x => ?_) L F
         (fun b hb => by rw [W b hb, z]; simp) (fun b hb => ?_)
       · simp only [Mem.read_set, pa, pk]
         by_cases x1 : x = 4
         · subst x1
-          rw [if_neg (by omega), if_neg (by omega), if_neg (by omega), if_neg (by omega),
-            if_pos rfl]
-        · rw [if_neg x1]
+          rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega),
+            ite_eq_right (by omega),
+            ite_eq_left rfl]
+        · rw [ite_eq_right x1]
           by_cases x2 : x = 5 + i.toNat / 64 / 64
-          · subst x2; rw [if_pos rfl, if_neg (by omega), if_pos rfl]
-          · rw [if_neg x2, if_neg x2]
+          · subst x2; rw [ite_eq_left rfl, ite_eq_right (by omega), ite_eq_left rfl]
+          · rw [ite_eq_right x2, ite_eq_right x2]
       · by_cases e : b = i.toNat / 64 / 64
         · subst e; simp [b3, z']
         · simp [e]
@@ -274,11 +281,12 @@ theorem dropSlot_spec {m : Mem} {cap : Nat} {free : Nat → Bool} (h : Index m c
       (by simp) (fun x => ?_) L F (fun b hb => ?_) (fun b hb => ?_)
     · simp only [Mem.read_set, pa]
       by_cases x1 : x = 4
-      · subst x1; rw [if_neg (by omega), if_neg (by omega), if_neg (by omega), if_pos rfl]
-      · rw [if_neg x1]
+      · subst x1; rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega),
+          ite_eq_left rfl]
+      · rw [ite_eq_right x1]
         by_cases x2 : x = 5 + i.toNat / 64 / 64
-        · subst x2; rw [if_neg (by omega), if_neg (by omega), if_pos rfl]
-        · rw [if_neg x2]
+        · subst x2; rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_left rfl]
+        · rw [ite_eq_right x2]
     · by_cases e : b = i.toNat / 64 % 64
       · subst e; simp [b2, z]
       · simp [e]
@@ -291,7 +299,7 @@ theorem or_single_ne_zero (x : UInt64) {c : UInt64} (hc : c.toNat < 64) : x ||| 
 
 theorem raiseSlot_spec {m : Mem} {cap : Nat} {free : Nat → Bool} (h : Index m cap free)
     (i : UInt64) (hi : i.toNat < cap) :
-    Updated m (raiseSlot m h i hi) cap (fun j => free j || decide (j = i.toNat)) := by
+    Updated m (raiseSlot m i ⟨cap, free, h, hi⟩) cap (fun j => free j || decide (j = i.toNat)) := by
   have hle := h.le
   have hwd := h.words
   obtain ⟨pa, ps, pw⟩ := h.leaf_place hi
@@ -335,7 +343,7 @@ theorem raiseSlot_spec {m : Mem} {cap : Nat} {free : Nat → Bool} (h : Index m 
   unfold raiseSlot
   simp only [Mem.get_eq, UInt64.reduceToNat, Mem.read_set, pa, pk]
   simp only [show ¬ 5 + i.toNat / 64 / 64 = 21 + cap + i.toNat / 64 by omega,
-    show ¬ 4 = 5 + i.toNat / 64 / 64 by omega, show ¬ 4 = 21 + cap + i.toNat / 64 by omega, if_false]
+    show ¬ 4 = 5 + i.toNat / 64 / 64 by omega, show ¬ 4 = 21 + cap + i.toNat / 64 by omega, ite_false]
   split
   next z =>
     split
@@ -346,11 +354,11 @@ theorem raiseSlot_spec {m : Mem} {cap : Nat} {free : Nat → Bool} (h : Index m 
       simp only [Mem.read_set, UInt64.reduceToNat, pa, pk]
       by_cases x1 : x = 4
       · subst x1
-        rw [if_pos rfl, if_neg (by omega), if_neg (by omega), if_pos rfl]
-      · rw [if_neg x1, if_neg x1]
+        rw [ite_eq_left rfl, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_left rfl]
+      · rw [ite_eq_right x1, ite_eq_right x1]
         by_cases x2 : x = 5 + i.toNat / 64 / 64
-        · subst x2; rw [if_pos rfl, if_neg (by omega), if_pos rfl]
-        · rw [if_neg x2, if_neg x2]
+        · subst x2; rw [ite_eq_left rfl, ite_eq_right (by omega), ite_eq_left rfl]
+        · rw [ite_eq_right x2, ite_eq_right x2]
     next z' =>
       refine h.update hi (l := _) (w := _) (t := m.read 4) (by simp) (fun x => ?_) L F
         (fun b hb => by rw [W b hb]; simp only [Z1, ne_eq, not_false_eq_true, decide_true])
@@ -358,32 +366,34 @@ theorem raiseSlot_spec {m : Mem} {cap : Nat} {free : Nat → Bool} (h : Index m 
       · simp only [Mem.read_set, pa, pk]
         by_cases x1 : x = 4
         · subst x1
-          rw [if_neg (by omega), if_neg (by omega), if_neg (by omega), if_neg (by omega),
-            if_pos rfl]
-        · rw [if_neg x1]
+          rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega),
+            ite_eq_right (by omega),
+            ite_eq_left rfl]
+        · rw [ite_eq_right x1]
           by_cases x2 : x = 5 + i.toNat / 64 / 64
-          · subst x2; rw [if_pos rfl, if_neg (by omega), if_pos rfl]
-          · rw [if_neg x2, if_neg x2]
+          · subst x2; rw [ite_eq_left rfl, ite_eq_right (by omega), ite_eq_left rfl]
+          · rw [ite_eq_right x2, ite_eq_right x2]
       · by_cases e : b = i.toNat / 64 / 64
-        · subst e; simp only [b3 z', Z2, ne_eq, not_false_eq_true, decide_true, if_true]
+        · subst e; simp only [b3 z', Z2, ne_eq, not_false_eq_true, decide_true, ite_true]
         · simp [e]
   next z =>
     refine h.update hi (l := _) (w := m.read (5 + i.toNat / 64 / 64)) (t := m.read 4)
       (by simp) (fun x => ?_) L F (fun b hb => ?_) (fun b hb => ?_)
     · simp only [Mem.read_set, pa]
       by_cases x1 : x = 4
-      · subst x1; rw [if_neg (by omega), if_neg (by omega), if_neg (by omega), if_pos rfl]
-      · rw [if_neg x1]
+      · subst x1; rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega),
+          ite_eq_left rfl]
+      · rw [ite_eq_right x1]
         by_cases x2 : x = 5 + i.toNat / 64 / 64
-        · subst x2; rw [if_neg (by omega), if_neg (by omega), if_pos rfl]
-        · rw [if_neg x2]
+        · subst x2; rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_left rfl]
+        · rw [ite_eq_right x2]
     · by_cases e : b = i.toNat / 64 % 64
-      · subst e; simp only [b2 z, Z1, ne_eq, not_false_eq_true, decide_true, if_true]
+      · subst e; simp only [b2 z, Z1, ne_eq, not_false_eq_true, decide_true, ite_true]
       · simp [e]
     · by_cases e : b = i.toNat / 64 / 64
       · subst e
         simp only [b3 (h.mid_ne pw z), h.mid_ne pw z, ne_eq, not_false_eq_true, decide_true,
-          if_true]
+          ite_true]
       · simp [e]
 
 end Cada.Core
