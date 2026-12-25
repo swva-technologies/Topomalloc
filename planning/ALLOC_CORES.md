@@ -236,7 +236,7 @@ is refused.
 
 **Bookkeeping.** `8 * (6 + 3 * roots + sum of 2^(levels + 1))` bytes, where a root's
 `levels` is its order less the smallest block's. `place` needs 16 more bytes for each
-block it places. The compiled core is 2,856 bytes of
+block it places. The compiled core is 2,912 bytes of
 code and no data.
 
 | Roots | Smallest block | Bytes |
