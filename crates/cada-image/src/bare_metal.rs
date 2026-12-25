@@ -118,13 +118,15 @@ extern "C" fn run() -> ! {
     stop(u64::from(!(pool && tree && heap)))
 }
 
-/// The budgets of the block tree's rows. Its last row and `plan_merge` pass over a tree
-/// node by node. That loop costs the core more than Rust, and its calls are made
+/// The budgets of the block tree's rows. `plan_merge` and the rows for each block pass
+/// over a tree node by node. That loop costs the core more than Rust, and its calls are made
 /// when a domain is created or when nothing else is to do.
-const TREE_BUDGETS: [u64; 11] = {
-    let mut budgets = [BUDGET; 11];
+const TREE_BUDGETS: [u64; 14] = {
+    let mut budgets = [BUDGET; 14];
     budgets[8] = WALK_BUDGET;
     budgets[10] = WALK_BUDGET;
+    budgets[12] = WALK_BUDGET;
+    budgets[13] = WALK_BUDGET;
     budgets
 };
 
@@ -206,7 +208,7 @@ fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<6>> 
 
 /// Measures each call on a tree with half of its first root taken in smallest
 /// blocks, so that the walks go to the bottom.
-fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<11>> {
+fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<14>> {
     use tree::replay::Subject;
     const NONE: Extent = Extent {
         offset: 0,
@@ -268,6 +270,13 @@ fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<11>>
         wanted[order as usize] = 2;
     }
     let fits = count(pairs, |_| good &= tree.fits(&wanted).is_ok());
+    // Every merge is made, so that what is free is in few blocks.
+    while let Some(step) = tree.plan_merge() {
+        taken &= tree.commit(step).is_ok();
+    }
+    let mut needed = Ok(0);
+    let splits = count(pairs, |_| needed = tree.splits(&wanted));
+    good &= needed.is_ok();
     // Every second block of those taken first goes back, so nothing merges and the count
     // of small blocks passes each one.
     let mut freed = 0;
@@ -284,6 +293,12 @@ fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<11>>
     let start = retired();
     good &= tree.fits(&wanted).is_ok();
     let fits_each = (retired() - start) * CALLS / freed;
+    let start = retired();
+    good &= tree.splits(&wanted) == Ok(0);
+    let splits_each = (retired() - start) * CALLS / freed;
+    let start = retired();
+    let divided = tree.divided();
+    let divided_each = (retired() - start) * CALLS / divided.max(1);
     if !good || !planned || !taken || blocks.contains(&NONE) {
         return None;
     }
@@ -300,6 +315,9 @@ fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<11>>
         ("plan_merge", net(2 * idle_merge)),
         ("fits, for 3 orders", net(2 * fits)),
         ("fits, for each separate free block", fits_each),
+        ("splits, for 3 orders", net(2 * splits)),
+        ("splits, for each separate free block", splits_each),
+        ("divided, for each divided block", divided_each),
     ])
 }
 

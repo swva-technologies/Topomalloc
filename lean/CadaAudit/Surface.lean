@@ -175,6 +175,57 @@ example (h : nextMerge s = none) (p : Block) : commit s (.merge p) = .error .not
 example (hs : s.Invariant) (hl : s.live = []) (h : nextMerge s = none) :
     start s.config = .ok s := nextMerge_restores hs hl h
 
+-- What dividing blocks costs a caller that keeps something for each block. Every block
+-- there is, whole or divided, is in `blocks`: any two are nested or disjoint, and a
+-- divided block has two more in it.
+example (hs : s.Invariant) :
+    s.blocks.Pairwise (fun a b => (b.Inside a ∧ b.order < a.order) ∨ a.Disjoint b) :=
+  blocks_nested hs
+example (hs : s.Invariant) {b : Block} (hb : b ∈ s.blocks) :
+    b.Aligned ∧ (∃ r ∈ s.config.roots, b.Inside r) ∧ s.minOrder ≤ b.order :=
+  blocks_geometry hs hb
+example {b : Block} (h : b ∈ s.live ∨ b ∈ s.free) : b ∈ s.blocks := leaf_mem_blocks h
+example (s : State) : s.blocks.length = 2 * s.nodes + s.roots.length := blocks_length s
+
+-- A split adds exactly the two halves, a merge removes them, and nothing else changes
+-- which blocks there are.
+example {step : Step} (h : commit s step = .ok s') :
+    match step with
+    | .split b => s'.blocks.Perm (b.lower :: b.upper :: s.blocks)
+    | .merge p => s.blocks.Perm (p.lower :: p.upper :: s'.blocks)
+    | _ => s'.blocks = s.blocks := commit_blocks h
+example (hs : s.Invariant) {step : Step} (h : commit s step = .ok s') :
+    match step with
+    | .split _ => s'.nodes = s.nodes + 1
+    | .merge _ => s'.nodes + 1 = s.nodes
+    | _ => s'.nodes = s.nodes := commit_nodes hs h
+
+-- However a tree is used, no more blocks than this are ever divided at once.
+example (hs : s.Invariant) :
+    s.nodes ≤ (s.config.roots.map fun r => 2 ^ (r.order - s.config.minOrder) - 1).sum :=
+  nodes_le hs
+
+-- `splits` gives a number exactly when the free blocks, as they are and without a merge,
+-- have the bytes at every order. With no merge left to make, that is whenever `fits`
+-- says yes.
+example (hs : s.Invariant) (ds : List Demand) :
+    (∃ n, splits s ds = .ok n) ↔
+      ∀ d ∈ ds, s.minOrder ≤ d.order ∧
+        demandBytes d.order ds ≤ bytes (s.free.filter (d.order ≤ ·.order)) :=
+  splits_isOk hs ds
+example (hs : s.Invariant) (hm : nextMerge s = none) {ds : List Demand}
+    (h : fits s ds = .ok ()) : ∃ n, splits s ds = .ok n := splits_of_merged hs hm h
+example {as bs : List Demand} (h : as.Perm bs) : splits s as = splits s bs := splits_perm h
+
+-- The number is exact. Take the demands in any order, whatever the kernel answers: no
+-- step is a merge, and the splits made and the splits still needed always add up to it.
+example {κ : Type} (call : κ → Step → κ × Bool) (x : κ) (hs : s.Invariant) {d : Demand}
+    {rest : List Demand} {n : Nat} (h : splits s (d :: rest) = .ok n) :
+    let r := drive call d.order (s.config.stepBound d.order) x s
+    (∀ step ∈ r.trace, ∀ p, step ≠ .merge p) ∧ ∃ m, r.state.nodes + m = s.nodes + n ∧
+      ((∃ b, r.result = .ok b ∧ b.order = d.order ∧ splits r.state rest = .ok m) ∨
+        ∃ step, r.result = .error (.failed step) ∧ splits r.state (d :: rest) = .ok m) :=
+  splits_drive call x hs h
 end BlockTree
 
 /-! ### The block tree that runs
@@ -225,6 +276,14 @@ example (c : Wanted) (ds : List BlockTree.Demand) : Tallies c ds ↔
 example (c : Wanted) {ds : List BlockTree.Demand} (h : Tallies c ds) :
     BlockTree.fits p.state ds =
       if fitsAll p c = 0 then .ok () else .error (refusalOf (fitsAll p c).toNat) := fits_eq p c h
+
+-- The same counts give the number of splits, and one more call the number of divided
+-- blocks. Both only read.
+example (c : Wanted) {ds : List BlockTree.Demand} (h : Tallies c ds) :
+    BlockTree.splits p.state ds =
+      if (splitsAll p c).toNat < 2 ^ 63 then .ok (splitsAll p c).toNat
+      else .error (refusalOf ((splitsAll p c).toNat - 2 ^ 63)) := splits_eq p c h
+example : (dividedAll p).toNat = p.state.nodes := divided_eq p
 
 -- Every step has a number, and no other number is accepted as another step.
 example (b : Block) : stepOf 0 b = .take b ∧ stepOf 1 b = .split b ∧

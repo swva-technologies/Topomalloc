@@ -18,6 +18,7 @@ not call `commit`.
 * `drive` is the caller's loop, with the kernel as a parameter.
 * `place` is boot-time placement: largest demand first.
 * `fits s demands` says whether all the demands could be taken now, before any is.
+* `splits s demands` says how many blocks must be divided to take all the demands.
 * `nextMerge s` names a merge that could be made now, for a caller with time to spare.
 
 Splits come before merges: free buddies are joined only when no free block is
@@ -68,6 +69,12 @@ wholly free tree one block. -/
 def nodes : Tree → Nat
   | node l u => l.nodes + u.nodes + 1
   | _ => 0
+
+/-- Every block of the tree: free, live or divided, each divided one before its halves.
+For a grant each is one kernel object. -/
+def blocks (base o : Nat) : Tree → List Block
+  | node l u => ⟨base, o⟩ :: (l.blocks base (o - 1) ++ u.blocks (base + 2 ^ (o - 1)) (o - 1))
+  | _ => [⟨base, o⟩]
 
 /-- Applies `f` to the subtree that covers `target`, or fails. -/
 def update (target : Block) (f : Tree → Option Tree) (base o : Nat) (t : Tree) : Option Tree :=
@@ -128,6 +135,10 @@ instance (c : Config) : Decidable c.Valid := inferInstanceAs (Decidable (_ ∧ _
 /-- Order of the largest root. -/
 def Config.maxOrder (c : Config) : Nat := c.roots.foldr (fun r m => max r.order m) 0
 
+/-- Most blocks that can ever be divided at one time: a root of `2 ^ n` smallest blocks
+is divided `2 ^ n - 1` times. -/
+def Config.maxNodes (c : Config) : Nat := (c.roots.map fun r => 2 ^ (r.order - c.minOrder) - 1).sum
+
 /-- The allocator's whole state. -/
 structure State where
   /-- Order of the smallest block. -/
@@ -172,6 +183,9 @@ def live (s : State) : List Block := s.roots.flatMap fun (r, t) => t.liveBlocks 
 
 /-- Every free block, as divided at present. -/
 def free (s : State) : List Block := s.roots.flatMap fun (r, t) => t.freeBlocks r.offset r.order
+
+/-- Every block there is now: free, live or divided. -/
+def blocks (s : State) : List Block := s.roots.flatMap fun (r, t) => t.blocks r.offset r.order
 
 /-- What every reachable state satisfies. -/
 def Invariant (s : State) : Prop :=
@@ -352,6 +366,35 @@ nothing. Only orders that somebody asks for need a look. -/
 def fits (s : State) (demands : List Demand) : Except Refusal Unit :=
   if demands.any (·.order < s.minOrder) then .error .badOrder
   else if demands.all fun d => demandBytes d.order demands ≤ s.roomBytes d.order then .ok ()
+  else .error .exhausted
+
+/-! ## What dividing costs
+
+For a grant every split is a kernel call that makes two objects, so a caller has to know
+how many splits a list of blocks takes before it makes the first. -/
+
+/-- Free blocks of order `k`, as divided at present. -/
+def State.freeAt (s : State) (k : Nat) : Nat := (s.free.map (·.order)).count k
+
+/-- Demands of order `k`. -/
+def demandsOf (demands : List Demand) (k : Nat) : Nat := (demands.map (·.order)).count k
+
+/-- How many blocks of order `k` must be divided. Below it, the demands and the blocks to
+divide need more blocks of order `k - 1` than are free, and each division makes two. -/
+def splitsAt (s : State) (demands : List Demand) : Nat → Nat
+  | 0 => 0
+  | k + 1 => (demandsOf demands k + splitsAt s demands k - s.freeAt k + 1) / 2
+
+/-- The largest order of a root or a demand. -/
+def topOrder (s : State) (demands : List Demand) : Nat :=
+  demands.foldr (fun d m => max d.order m) s.config.maxOrder
+
+/-- How many splits it takes to meet all the demands without a merge. `exhausted` means
+that splits alone are not enough; `fits` says whether merges would help. -/
+def splits (s : State) (demands : List Demand) : Except Refusal Nat :=
+  if demands.any (·.order < s.minOrder) then .error .badOrder
+  else if splitsAt s demands (topOrder s demands + 1) = 0 then
+    .ok ((List.range (topOrder s demands + 1)).map (splitsAt s demands)).sum
   else .error .exhausted
 
 /-! ## Merging in idle time -/

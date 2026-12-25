@@ -81,6 +81,13 @@ def empty : BlockTree.State := ⟨12, [(⟨0, 20⟩, .free)]⟩
 -- Two adjacent 4 KiB roots are not one 8 KiB block: merging never crosses roots.
 #guard !isOk (BlockTree.place ⟨12, [⟨0, 12⟩, ⟨4096, 12⟩]⟩ [⟨0, 13⟩])
 
+-- A half and a page take eight splits in either order: one of the root, and seven from
+-- the other half down to a page.
+#guard BlockTree.splits empty [⟨0, 19⟩, ⟨1, 12⟩] = .ok 8
+#guard (takes empty [19, 12]).2.nodes = 8 && (takes empty [12, 19]).2.nodes = 8
+#guard BlockTree.splits empty [⟨0, 20⟩, ⟨1, 12⟩] = .error .exhausted
+#guard BlockTree.splits empty [⟨0, 11⟩] = .error .badOrder
+
 /-! ## Pool -/
 
 #guard
