@@ -6,6 +6,7 @@ import Cada.Spec.Heap
 import Cada.Theorems.Tree
 import Cada.Theorems.BlockTree
 import Cada.Theorems.Placement
+import Cada.Theorems.Admission
 import Cada.Theorems.Pool
 import Cada.Theorems.Heap
 import Cada.Core.Memory
@@ -20,6 +21,9 @@ import Cada.Core.TreeShape
 import Cada.Core.TreeEdit
 import Cada.Core.BlockTree
 import Cada.Core.TreePlan
+import Cada.Core.TreeWalk
+import Cada.Core.TreeFits
+import Cada.Core.TreeMerge
 import Cada.Core.TreeTake
 import Cada.Core.TreePlace
 import Cada.Core.TreeStart

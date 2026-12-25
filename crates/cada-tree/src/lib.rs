@@ -37,6 +37,10 @@
 //! tree.release(block).unwrap();
 //! ```
 //!
+//! [`BlockTree::fits`] says, before the first kernel call, whether a whole list of
+//! blocks can be had. After a yes, taking them largest first is refused by nothing but
+//! the kernel. With time to spare, [`BlockTree::plan_merge`] names a merge to make.
+//!
 //! For a region the caller already owns, [`BlockTree::take`] makes all the steps, and
 //! [`BlockTree::place`] starts a tree with a list of blocks already taken.
 //!
@@ -302,6 +306,34 @@ impl<'a, T> BlockTree<'a, T> {
         Ok(Block::new(self.answer()))
     }
 
+    /// Whether all these blocks could be taken now, one after the other.
+    /// `wanted[order]` is how many of that order. It takes nothing and changes nothing.
+    ///
+    /// A yes stays true while the blocks are taken largest first, whatever splits and
+    /// merges that needs, as long as nothing else is taken. A no means that no choice of
+    /// blocks would do.
+    ///
+    /// It passes over the free blocks once for each order that is wanted.
+    pub fn fits(&self, wanted: &[u64; 64]) -> Result<(), TakeError> {
+        // SAFETY: `memory` holds a well-formed block tree, as in `plan`, and `wanted`
+        // has the 64 words `Wanted` asks for. Both are borrowed for the call, and it
+        // only reads them.
+        let status = unsafe { linked::cada_tree_fits(self.memory.as_ptr(), wanted.as_ptr()) };
+        Self::outcome(status)
+    }
+
+    /// A merge that could be made now, or `None` if there is none. It changes nothing;
+    /// have the kernel do the step, and then [`commit`](Self::commit) it.
+    ///
+    /// Merging is never needed: [`plan`](Self::plan) asks for a merge when a block needs
+    /// one. Merges made earlier, in idle time, are steps that a later request does not
+    /// have to wait for, but a small request may then need splits again.
+    pub fn plan_merge(&mut self) -> Option<Step> {
+        // SAFETY: as in `plan`.
+        unsafe { linked::cada_tree_plan_merge(self.memory.as_mut_ptr()) };
+        (self.word(0) == DONE).then(|| Step::Merge(self.answer()))
+    }
+
     /// Gives a block back. It is merged with its neighbour only when a later
     /// request needs that.
     pub fn release(&mut self, block: Block<T>) -> Result<(), NotLive> {
@@ -386,7 +418,12 @@ impl<'a, T> BlockTree<'a, T> {
 
     /// Why the last plan or take was refused, if it was.
     fn refused(&self) -> Result<(), TakeError> {
-        match self.word(0) {
+        Self::outcome(self.word(0))
+    }
+
+    /// What a status says about taking blocks.
+    fn outcome(status: u64) -> Result<(), TakeError> {
+        match status {
             DONE => Ok(()),
             BAD_ORDER => Err(TakeError::Order),
             _ => Err(TakeError::Exhausted),
@@ -522,6 +559,67 @@ mod tests {
         let mut b = started(&mut n, 0, &[extent(0, 4)]);
         let block = a.take(2).unwrap();
         assert_eq!(b.release(block), Err(NotLive));
+    }
+
+    #[test]
+    fn a_list_that_fits_can_be_taken_largest_first() {
+        let mut memory = Vec::new();
+        let mut tree = started(&mut memory, 2, &[extent(0, 5), extent(32, 3)]);
+        let wanted = |orders: &[usize]| {
+            let mut counts = [0; 64];
+            for &order in orders {
+                counts[order] += 1;
+            }
+            counts
+        };
+        assert_eq!(tree.fits(&wanted(&[])), Ok(()));
+        assert_eq!(tree.fits(&wanted(&[2, 5, 2])), Ok(()));
+        assert_eq!(tree.fits(&wanted(&[5, 3, 2])), Err(TakeError::Exhausted));
+        assert_eq!(tree.fits(&wanted(&[1])), Err(TakeError::Order));
+        assert_eq!(tree.fits(&wanted(&[63])), Err(TakeError::Exhausted));
+        assert_eq!(tree.fits(&[u64::MAX; 64]), Err(TakeError::Order));
+        let mut many = [0; 64];
+        many[2] = u64::MAX;
+        assert_eq!(tree.fits(&many), Err(TakeError::Exhausted));
+        // One small block leaves room for a 16-byte block, but not for two.
+        let small = tree.take(2).unwrap();
+        assert_eq!(small.extent(), extent(32, 2));
+        let low = tree.take(2).unwrap();
+        assert_eq!(low.extent(), extent(36, 2));
+        let low = tree.take(2).unwrap();
+        assert_eq!(low.extent(), extent(0, 2));
+        assert_eq!(tree.fits(&wanted(&[4, 4])), Err(TakeError::Exhausted));
+        assert_eq!(tree.fits(&wanted(&[4, 3, 2])), Ok(()));
+        for order in [4, 3, 2] {
+            assert!(tree.take(order).is_ok());
+        }
+        assert_eq!(tree.fits(&wanted(&[2])), Err(TakeError::Exhausted));
+    }
+
+    #[test]
+    fn idle_merges_bring_the_tree_back_to_its_start() {
+        let mut memory = Vec::new();
+        let roots = [extent(0, 4), extent(16, 3), extent(64, 6)];
+        let mut tree = started(&mut memory, 0, &roots);
+        assert_eq!(tree.plan_merge(), None);
+        let blocks: Vec<_> = core::iter::from_fn(|| tree.take(0).ok()).collect();
+        assert_eq!(blocks.len(), 88);
+        assert_eq!(tree.plan_merge(), None);
+        for block in blocks {
+            tree.release(block).unwrap();
+        }
+        let mut merges = 0;
+        while let Some(step) = tree.plan_merge() {
+            assert!(tree.commit(step).unwrap().is_none());
+            merges += 1;
+        }
+        assert_eq!(merges, 15 + 7 + 63);
+        for root in roots {
+            assert_eq!(
+                tree.commit(Step::Take(root)).unwrap().unwrap().extent(),
+                root
+            );
+        }
     }
 
     #[test]

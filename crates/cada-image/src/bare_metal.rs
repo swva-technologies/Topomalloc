@@ -46,6 +46,10 @@ const BUDGET: u64 = 16;
 /// calls finds the heap's words behind the tree's again, and answers in memory.
 const HEAP_BUDGET: u64 = 48;
 
+/// The same for a walk over a tree: for a call that finds a merge, or for one free
+/// block that is passed.
+const WALK_BUDGET: u64 = 32;
+
 /// Words for any measured allocator, and for the replays.
 const WORDS: usize = 6 + 3 * 4 + 4 * (2 << 14);
 const _: () = assert!(
@@ -84,7 +88,7 @@ extern "C" fn run() -> ! {
     // SAFETY: `run` is entered once and makes the only reference to the arena.
     let memory = unsafe { &mut *ARENA.0.get() };
     let mut out = Console;
-    let pool = report("pool", BUDGET, &mut out, || {
+    let pool = report("pool", [BUDGET; 6], &mut out, || {
         let calls = pool::replay::replay::<pool::replay::Linked>(memory)?;
         pool::replay::replay::<pool::replay::Written>(memory)?;
         let costs = [
@@ -93,7 +97,7 @@ extern "C" fn run() -> ! {
         ];
         Ok((calls, costs))
     });
-    let tree = report("block tree", BUDGET, &mut out, || {
+    let tree = report("block tree", TREE_BUDGETS, &mut out, || {
         let calls = tree::replay::replay::<tree::replay::Linked>(memory)?;
         tree::replay::replay::<tree::replay::Written>(memory)?;
         let costs = [
@@ -102,7 +106,7 @@ extern "C" fn run() -> ! {
         ];
         Ok((calls, costs))
     });
-    let heap = report("region heap", HEAP_BUDGET, &mut out, || {
+    let heap = report("region heap", [HEAP_BUDGET; 8], &mut out, || {
         let calls = heap::replay::replay::<heap::replay::Linked>(memory)?;
         heap::replay::replay::<heap::replay::Written>(memory)?;
         let costs = [
@@ -114,6 +118,16 @@ extern "C" fn run() -> ! {
     stop(u64::from(!(pool && tree && heap)))
 }
 
+/// The budgets of the block tree's rows. Its last row and `plan_merge` pass over a tree
+/// node by node. That loop costs the core more than Rust, and its calls are made
+/// when a domain is created or when nothing else is to do.
+const TREE_BUDGETS: [u64; 11] = {
+    let mut budgets = [BUDGET; 11];
+    budgets[8] = WALK_BUDGET;
+    budgets[10] = WALK_BUDGET;
+    budgets
+};
+
 /// A name for each kind of call, and the instructions of [`CALLS`] of them.
 type Costs<const N: usize> = [(&'static str, u64); N];
 
@@ -121,7 +135,7 @@ type Costs<const N: usize> = [(&'static str, u64); N];
 /// answered wrongly or is over budget. The first costs are the core's.
 fn report<const N: usize>(
     core: &str,
-    budget: u64,
+    budgets: [u64; N],
     out: &mut Console,
     run: impl FnOnce() -> Result<(usize, [Option<Costs<N>>; 2]), Failure>,
 ) -> bool {
@@ -142,7 +156,7 @@ fn report<const N: usize>(
         "{core}: instructions a call, compiled from Lean / written in Rust"
     );
     let mut passed = true;
-    for ((name, lean), (_, rust)) in linked.iter().zip(&written) {
+    for (((name, lean), (_, rust)), budget) in linked.iter().zip(&written).zip(budgets) {
         let _ = writeln!(out, "{core}: {name}: {} / {}", Tenths(*lean), Tenths(*rust));
         // A count of 0 means that nothing was counted.
         passed &= *rust != 0 && *lean <= rust + budget * CALLS;
@@ -192,7 +206,7 @@ fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<6>> 
 
 /// Measures each call on a tree with half of its first root taken in smallest
 /// blocks, so that the walks go to the bottom.
-fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<8>> {
+fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<11>> {
     use tree::replay::Subject;
     const NONE: Extent = Extent {
         offset: 0,
@@ -246,6 +260,30 @@ fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<8>> 
     });
     let merge = count(pairs, |b| taken &= tree.commit(Step::Merge(*b)).is_ok());
     let split = count(pairs, |b| taken &= tree.commit(Step::Split(*b)).is_ok());
+    let idle_merge = count(pairs, |_| {
+        planned &= matches!(tree.plan_merge(), Some(Step::Merge(_)));
+    });
+    let mut wanted = [0; 64];
+    for order in [SMALLEST, SMALLEST + 2, SMALLEST + 4] {
+        wanted[order as usize] = 2;
+    }
+    let fits = count(pairs, |_| good &= tree.fits(&wanted).is_ok());
+    // Every second block of those taken first goes back, so nothing merges and the count
+    // of small blocks passes each one.
+    let mut freed = 0;
+    for i in (0..1 << 13).step_by(2) {
+        let extent = Extent {
+            offset: ROOTS[0].offset + (i << SMALLEST),
+            order: SMALLEST,
+        };
+        good &= tree.release(M::Tree::hold(extent)?).is_ok();
+        freed += 1;
+    }
+    let mut wanted = [0; 64];
+    wanted[SMALLEST as usize] = freed;
+    let start = retired();
+    good &= tree.fits(&wanted).is_ok();
+    let fits_each = (retired() - start) * CALLS / freed;
     if !good || !planned || !taken || blocks.contains(&NONE) {
         return None;
     }
@@ -259,6 +297,9 @@ fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<8>> 
         ("release", net(released)),
         ("take, with a block of its order free", net(take)),
         ("take, with the splits it needs", net(divide)),
+        ("plan_merge", net(2 * idle_merge)),
+        ("fits, for 3 orders", net(2 * fits)),
+        ("fits, for each separate free block", fits_each),
     ])
 }
 

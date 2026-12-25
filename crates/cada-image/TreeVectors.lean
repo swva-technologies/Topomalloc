@@ -17,6 +17,9 @@ and then its answer:
 * `1 number offset order` for commit. The answer is a status.
 * `2 order` for take. The answer is a status and, when that is 0, an offset and an
   order.
+* `3 n` and `n` orders for whether these blocks all fit. The answer is a status.
+* `4` for a merge in idle time. The answer is 0, an offset and an order, or 1 if there
+  is none.
 
 The steps are 0 take, 1 split, 2 merge and 3 release. The statuses are those of
 `Cada.Core.BlockTree`. A block to release is always aligned, because the replay
@@ -101,13 +104,34 @@ def commitLine (g : Gen) (step : Step) : String × Gen :=
   | .ok s => (s!"1 {numbers step} 0", { g with tree := s, next := none })
   | .error r => (s!"1 {numbers step} {statusOf r}", { g with next := none })
 
+/-- Asks whether a few blocks fit. An order is below 64, as the core's caller can name no
+other. -/
+def fitsLine (g : Gen) : String × Gen :=
+  let (n, g) := draw g 7
+  let (orders, g) := (List.range n).foldl (init := ([], g)) fun (os, g) _ =>
+    let (o, g) := drawOrder g
+    (min o 63 :: os, g)
+  let status := match fits g.tree (orders.zipIdx.map fun (o, i) => ⟨i, o⟩) with
+    | .ok () => 0
+    | .error r => statusOf r
+  (s!"3 {n} {" ".intercalate (orders.map toString)} {status}", g)
+
+/-- Asks for a merge, and often goes on to make it. -/
+def mergeLine (g : Gen) : String × Gen :=
+  match nextMerge g.tree with
+  | some p => (s!"4 0 {p.offset} {p.order}", { g with next := some (.merge p) })
+  | none => ("4 1", g)
+
 /-- One call: what to print and the state after. `eager` of 8 calls ask. -/
 def call (g : Gen) (eager : Nat) : String × Gen :=
   let (k, g) := draw g 8
   match g.next with
   | some step => if k = 0 then ("", { g with next := none }) else commitLine g step
   | none =>
-    if k < eager then
+    let (query, g) := draw g 8
+    if query = 0 then fitsLine g
+    else if query = 1 then mergeLine g
+    else if k < eager then
       let (o, g) := drawOrder g
       if k = 0 then
         match take g.tree o with

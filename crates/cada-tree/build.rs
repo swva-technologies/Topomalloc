@@ -38,6 +38,18 @@ const CALLS: &[Call] = &[
         rust: "(words: u64, demands_at: u64, demands: u64, tree: *mut u64) -> *mut u64",
         c: "lean_object *(uint64_t, uint64_t, uint64_t, lean_object *)",
     },
+    Call {
+        name: "fits",
+        module: "TreeFits",
+        rust: "(tree: *const u64, wanted: *const u64) -> u64",
+        c: "uint64_t(lean_object *, lean_object *)",
+    },
+    Call {
+        name: "plan_merge",
+        module: "TreeMerge",
+        rust: "(tree: *mut u64) -> *mut u64",
+        c: "lean_object *(lean_object *)",
+    },
 ];
 
 fn main() {
@@ -52,9 +64,13 @@ fn main() {
             "TreeTake",
             "TreePlace",
             "TreeStart",
+            "TreeWalk",
+            "TreeFits",
+            "TreeMerge",
         ],
         borrowed: &[],
         calls: CALLS,
+        readers: &[("fits", "lp_Cada_Cada_Core_BlockTree_fitsAll")],
     }
     .link();
 }

@@ -43,6 +43,10 @@ pub(crate) trait Subject {
     fn release(&mut self, block: Self::Held) -> Result<(), u64>;
     /// Takes a block.
     fn take(&mut self, order: u32) -> Result<Extent, u64>;
+    /// Whether this many blocks of each order can all be taken.
+    fn fits(&self, wanted: &[u64; 64]) -> Result<(), u64>;
+    /// A merge that can be made.
+    fn plan_merge(&mut self) -> Option<Step>;
 }
 
 /// The name of the trees.
@@ -93,6 +97,14 @@ impl Subject for BlockTree<'_, Replayed> {
             .map(|b| b.extent())
             .map_err(status)
     }
+
+    fn fits(&self, wanted: &[u64; 64]) -> Result<(), u64> {
+        BlockTree::fits(self, wanted).map_err(status)
+    }
+
+    fn plan_merge(&mut self) -> Option<Step> {
+        BlockTree::plan_merge(self)
+    }
 }
 
 /// The tree in Rust and its smallest order, which it does not report itself.
@@ -129,6 +141,18 @@ impl Subject for Plain<'_> {
 
     fn take(&mut self, order: u32) -> Result<Extent, u64> {
         self.0.take(order).ok_or(self.refusal(order))
+    }
+
+    fn fits(&self, wanted: &[u64; 64]) -> Result<(), u64> {
+        if (0..64).zip(wanted).any(|(o, &n)| o < self.1 && n != 0) {
+            Err(BAD_ORDER)
+        } else {
+            self.0.fits(wanted).then_some(()).ok_or(EXHAUSTED)
+        }
+    }
+
+    fn plan_merge(&mut self) -> Option<Step> {
+        self.0.plan_merge()
     }
 }
 
@@ -278,6 +302,18 @@ fn agrees<S: Subject>(tree: &mut S, vectors: &mut Vectors) -> Result<bool, Failu
             let order = vectors.small()?;
             tree.take(order) == answer(vectors, extent)?
         }
+        3 => {
+            let mut wanted = [0; 64];
+            for _ in 0..vectors.next()? {
+                let order = vectors.small()? as usize;
+                *wanted.get_mut(order).ok_or(vectors.malformed())? += 1;
+            }
+            tree.fits(&wanted) == answer(vectors, |_| Ok(()))?
+        }
+        4 => {
+            let expected = answer(vectors, extent)?.ok().map(Step::Merge);
+            tree.plan_merge() == expected
+        }
         _ => return Err(vectors.malformed()),
     })
 }
@@ -336,6 +372,17 @@ mod tests {
             block.offset ^= u64::from(CALL == 3) << block.order;
             Ok(block)
         }
+
+        fn fits(&self, wanted: &[u64; 64]) -> Result<(), u64> {
+            match Subject::fits(&self.0, wanted) {
+                Err(EXHAUSTED) if CALL == 5 => Ok(()),
+                answer => answer,
+            }
+        }
+
+        fn plan_merge(&mut self) -> Option<Step> {
+            Subject::plan_merge(&mut self.0).filter(|_| CALL != 6)
+        }
     }
 
     struct WrongMaker<const CALL: u32>;
@@ -371,6 +418,8 @@ mod tests {
             replay::<WrongMaker<2>>(memory),
             replay::<WrongMaker<3>>(memory),
             replay::<WrongMaker<4>>(memory),
+            replay::<WrongMaker<5>>(memory),
+            replay::<WrongMaker<6>>(memory),
         ] {
             assert!(matches!(result, Err(Failure::Differs(_))), "{result:?}");
         }
