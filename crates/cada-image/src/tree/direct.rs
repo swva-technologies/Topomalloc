@@ -235,6 +235,63 @@ impl<'a> Direct<'a> {
         true
     }
 
+    /// How many free blocks of this level there are.
+    #[inline]
+    fn leaves(&self, wanted: u32) -> u64 {
+        let mut leaves = 0;
+        for r in 0..self.memory[COUNT] as usize {
+            let root = self.root(r);
+            let mut at = (wanted <= root.level).then_some((1, root.level));
+            while let Some((node, level)) = at {
+                if self.memory[root.at + node] >> wanted & 1 != 0 {
+                    if level > wanted {
+                        at = Some((2 * node, level - 1));
+                        continue;
+                    }
+                    leaves += 1;
+                }
+                at = Self::after(root, node, level);
+            }
+        }
+        leaves
+    }
+
+    /// How many splits it takes to take this many blocks of each order, none below the
+    /// smallest, or `None` if splits alone are not enough.
+    #[inline(never)]
+    pub(crate) fn splits(&self, wanted: &[u64; 64]) -> Option<u64> {
+        let (mut need, mut splits) = (0_u64, 0);
+        for order in self.smallest()..64 {
+            let count = wanted[order as usize];
+            if count != 0 || need != 0 {
+                need = (count + need)
+                    .saturating_sub(self.leaves(order - self.smallest()))
+                    .div_ceil(2);
+                splits += need;
+            }
+        }
+        (need == 0).then_some(splits)
+    }
+
+    /// How many blocks are divided.
+    #[inline(never)]
+    pub(crate) fn divided(&self) -> u64 {
+        let mut divided = 0;
+        for r in 0..self.memory[COUNT] as usize {
+            let root = self.root(r);
+            let mut at = Some((1, root.level));
+            while let Some((node, level)) = at {
+                if tag(self.memory[root.at + node]) == DIVIDED {
+                    divided += 1;
+                    at = Some((2 * node, level - 1));
+                    continue;
+                }
+                at = Self::after(root, node, level);
+            }
+        }
+        divided
+    }
+
     /// The first merge that can be made.
     #[inline(never)]
     pub(crate) fn plan_merge(&mut self) -> Option<Step> {

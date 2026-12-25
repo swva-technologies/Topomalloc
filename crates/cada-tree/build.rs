@@ -50,6 +50,18 @@ const CALLS: &[Call] = &[
         rust: "(tree: *mut u64) -> *mut u64",
         c: "lean_object *(lean_object *)",
     },
+    Call {
+        name: "splits",
+        module: "TreeSplits",
+        rust: "(tree: *const u64, wanted: *const u64) -> u64",
+        c: "uint64_t(lean_object *, lean_object *)",
+    },
+    Call {
+        name: "divided",
+        module: "TreeSplits",
+        rust: "(tree: *const u64) -> u64",
+        c: "uint64_t(lean_object *)",
+    },
 ];
 
 fn main() {
@@ -67,10 +79,15 @@ fn main() {
             "TreeWalk",
             "TreeFits",
             "TreeMerge",
+            "TreeSplits",
         ],
         borrowed: &[],
         calls: CALLS,
-        readers: &[("fits", "lp_Cada_Cada_Core_BlockTree_fitsAll")],
+        readers: &[
+            ("fits", "lp_Cada_Cada_Core_BlockTree_fitsAll"),
+            ("splits", "lp_Cada_Cada_Core_BlockTree_splitsAll"),
+            ("divided", "lp_Cada_Cada_Core_BlockTree_dividedAll"),
+        ],
     }
     .link();
 }

@@ -45,6 +45,10 @@ pub(crate) trait Subject {
     fn take(&mut self, order: u32) -> Result<Extent, u64>;
     /// Whether this many blocks of each order can all be taken.
     fn fits(&self, wanted: &[u64; 64]) -> Result<(), u64>;
+    /// How many splits it takes to take this many blocks of each order.
+    fn splits(&self, wanted: &[u64; 64]) -> Result<u64, u64>;
+    /// How many blocks are divided.
+    fn divided(&self) -> u64;
     /// A merge that can be made.
     fn plan_merge(&mut self) -> Option<Step>;
 }
@@ -102,6 +106,14 @@ impl Subject for BlockTree<'_, Replayed> {
         BlockTree::fits(self, wanted).map_err(status)
     }
 
+    fn splits(&self, wanted: &[u64; 64]) -> Result<u64, u64> {
+        BlockTree::splits(self, wanted).map_err(status)
+    }
+
+    fn divided(&self) -> u64 {
+        BlockTree::divided(self)
+    }
+
     fn plan_merge(&mut self) -> Option<Step> {
         BlockTree::plan_merge(self)
     }
@@ -117,6 +129,11 @@ impl Plain<'_> {
         } else {
             EXHAUSTED
         }
+    }
+
+    /// Whether some block that is wanted is below the smallest.
+    fn too_small(&self, wanted: &[u64; 64]) -> bool {
+        (0..64).zip(wanted).any(|(o, &n)| o < self.1 && n != 0)
     }
 }
 
@@ -144,11 +161,23 @@ impl Subject for Plain<'_> {
     }
 
     fn fits(&self, wanted: &[u64; 64]) -> Result<(), u64> {
-        if (0..64).zip(wanted).any(|(o, &n)| o < self.1 && n != 0) {
+        if self.too_small(wanted) {
             Err(BAD_ORDER)
         } else {
             self.0.fits(wanted).then_some(()).ok_or(EXHAUSTED)
         }
+    }
+
+    fn splits(&self, wanted: &[u64; 64]) -> Result<u64, u64> {
+        if self.too_small(wanted) {
+            Err(BAD_ORDER)
+        } else {
+            self.0.splits(wanted).ok_or(EXHAUSTED)
+        }
+    }
+
+    fn divided(&self) -> u64 {
+        self.0.divided()
     }
 
     fn plan_merge(&mut self) -> Option<Step> {
@@ -268,6 +297,16 @@ fn extent(vectors: &mut Vectors) -> Result<Extent, Failure> {
     })
 }
 
+/// Reads a list of orders and counts each.
+fn wanted(vectors: &mut Vectors) -> Result<[u64; 64], Failure> {
+    let mut wanted = [0; 64];
+    for _ in 0..vectors.next()? {
+        let order = vectors.small()? as usize;
+        *wanted.get_mut(order).ok_or(vectors.malformed())? += 1;
+    }
+    Ok(wanted)
+}
+
 /// Makes one call and compares its answer with the specification's.
 fn agrees<S: Subject>(tree: &mut S, vectors: &mut Vectors) -> Result<bool, Failure> {
     /// A status, and what follows it when it is 0.
@@ -303,17 +342,18 @@ fn agrees<S: Subject>(tree: &mut S, vectors: &mut Vectors) -> Result<bool, Failu
             tree.take(order) == answer(vectors, extent)?
         }
         3 => {
-            let mut wanted = [0; 64];
-            for _ in 0..vectors.next()? {
-                let order = vectors.small()? as usize;
-                *wanted.get_mut(order).ok_or(vectors.malformed())? += 1;
-            }
+            let wanted = wanted(vectors)?;
             tree.fits(&wanted) == answer(vectors, |_| Ok(()))?
         }
         4 => {
             let expected = answer(vectors, extent)?.ok().map(Step::Merge);
             tree.plan_merge() == expected
         }
+        5 => {
+            let wanted = wanted(vectors)?;
+            tree.splits(&wanted) == answer(vectors, Vectors::next)?
+        }
+        6 => tree.divided() == vectors.next()?,
         _ => return Err(vectors.malformed()),
     })
 }
@@ -383,6 +423,14 @@ mod tests {
         fn plan_merge(&mut self) -> Option<Step> {
             Subject::plan_merge(&mut self.0).filter(|_| CALL != 6)
         }
+
+        fn splits(&self, wanted: &[u64; 64]) -> Result<u64, u64> {
+            Subject::splits(&self.0, wanted).map(|n| n + u64::from(CALL == 7 && n > 0))
+        }
+
+        fn divided(&self) -> u64 {
+            Subject::divided(&self.0) + u64::from(CALL == 8)
+        }
     }
 
     struct WrongMaker<const CALL: u32>;
@@ -420,6 +468,8 @@ mod tests {
             replay::<WrongMaker<4>>(memory),
             replay::<WrongMaker<5>>(memory),
             replay::<WrongMaker<6>>(memory),
+            replay::<WrongMaker<7>>(memory),
+            replay::<WrongMaker<8>>(memory),
         ] {
             assert!(matches!(result, Err(Failure::Differs(_))), "{result:?}");
         }

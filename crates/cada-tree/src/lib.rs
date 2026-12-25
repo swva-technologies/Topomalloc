@@ -39,7 +39,8 @@
 //!
 //! [`BlockTree::fits`] says, before the first kernel call, whether a whole list of
 //! blocks can be had. After a yes, taking them largest first is refused by nothing but
-//! the kernel. With time to spare, [`BlockTree::plan_merge`] names a merge to make.
+//! the kernel. [`BlockTree::splits`] says how many splits that takes, for a caller that
+//! spends something of its own on each. With time to spare, [`BlockTree::plan_merge`] names a merge to make.
 //!
 //! For a region the caller already owns, [`BlockTree::take`] makes all the steps, and
 //! [`BlockTree::place`] starts a tree with a list of blocks already taken.
@@ -85,6 +86,8 @@ mod linked {
 const DONE: u64 = 0;
 /// The status of an order below the smallest.
 const BAD_ORDER: u64 = 2;
+/// Where the statuses start in an answer that is otherwise a number.
+const REFUSED: u64 = 1 << 63;
 /// The status of a start that needs more memory.
 const TOO_LITTLE: u64 = 6;
 
@@ -320,6 +323,50 @@ impl<'a, T> BlockTree<'a, T> {
         // only reads them.
         let status = unsafe { linked::cada_tree_fits(self.memory.as_ptr(), wanted.as_ptr()) };
         Self::outcome(status)
+    }
+
+    /// How many splits it takes to take all these blocks now without a merge.
+    /// `wanted[order]` is how many of that order. It takes nothing and changes nothing.
+    ///
+    /// The number is exact, in whatever order the blocks are taken, as long as nothing else
+    /// is taken or given back: [`plan`](Self::plan) then asks for exactly this many splits
+    /// and for no merge.
+    ///
+    /// [`TakeError::Exhausted`] means that splits alone are not enough.
+    /// [`fits`](Self::fits) says whether merges would help. After a yes from it, make
+    /// merges with [`plan_merge`](Self::plan_merge) until this gives a number, which it does
+    /// at the latest when no merge is left.
+    ///
+    /// It passes over the free blocks once for each order that is wanted or divided.
+    pub fn splits(&self, wanted: &[u64; 64]) -> Result<u64, TakeError> {
+        // SAFETY: as in `fits`.
+        let answer = unsafe { linked::cada_tree_splits(self.memory.as_ptr(), wanted.as_ptr()) };
+        match answer.checked_sub(REFUSED) {
+            None => Ok(answer),
+            Some(status) => Err(Self::outcome(status).err().unwrap_or(TakeError::Exhausted)),
+        }
+    }
+
+    /// How many blocks are divided now. A split adds one, a merge takes one away, and
+    /// nothing else changes it. It is never more than [`most_divided`](Self::most_divided).
+    ///
+    /// It passes over every divided block, so a caller that asks often should count for
+    /// itself.
+    #[must_use]
+    pub fn divided(&self) -> u64 {
+        // SAFETY: as in `plan`, but borrowed for the call, which only reads.
+        unsafe { linked::cada_tree_divided(self.memory.as_ptr()) }
+    }
+
+    /// The most blocks that can be divided at one time in a tree over these roots, however
+    /// it is used. `None` if the roots are over the limits.
+    #[must_use]
+    pub fn most_divided(min_order: u32, roots: &[Extent]) -> Option<u64> {
+        Self::words(min_order, roots)?;
+        roots.iter().try_fold(0_u64, |most, root| {
+            let levels = root.order.checked_sub(min_order)?;
+            most.checked_add(1_u64.checked_shl(levels)?.checked_sub(1)?)
+        })
     }
 
     /// A merge that could be made now, or `None` if there is none. It changes nothing;
@@ -594,6 +641,60 @@ mod tests {
             assert!(tree.take(order).is_ok());
         }
         assert_eq!(tree.fits(&wanted(&[2])), Err(TakeError::Exhausted));
+    }
+
+    #[test]
+    fn splits_are_known_before_they_are_made() {
+        let mut memory = Vec::new();
+        let roots = [extent(0, 5), extent(32, 3)];
+        let mut tree = started(&mut memory, 0, &roots);
+        assert_eq!(BlockTree::<()>::most_divided(0, &roots), Some(31 + 7));
+        assert_eq!(BlockTree::<()>::most_divided(4, &roots), None);
+        assert_eq!(BlockTree::<()>::most_divided(12, &[]), Some(0));
+        let count = |orders: &[u32]| {
+            let mut counts = [0; 64];
+            for &order in orders {
+                counts[order as usize] += 1;
+            }
+            counts
+        };
+        assert_eq!(tree.splits(&count(&[])), Ok(0));
+        assert_eq!(tree.splits(&count(&[5, 3])), Ok(0));
+        assert_eq!(tree.splits(&count(&[5, 5])), Err(TakeError::Exhausted));
+        assert_eq!(tree.splits(&count(&[63])), Err(TakeError::Exhausted));
+        assert_eq!(tree.splits(&[u64::MAX; 64]), Err(TakeError::Exhausted));
+        // Every order in which these are taken needs the same splits.
+        for orders in [[0, 2, 4, 1], [4, 2, 1, 0], [1, 0, 4, 2], [0, 1, 2, 4]] {
+            let before = tree.divided();
+            let expected = tree.splits(&count(&orders)).unwrap();
+            let blocks = orders.map(|order| tree.take(order).unwrap());
+            assert_eq!(tree.divided(), before + expected);
+            for block in blocks {
+                tree.release(block).unwrap();
+            }
+            while let Some(step) = tree.plan_merge() {
+                let before = tree.divided();
+                tree.commit(step).unwrap();
+                assert_eq!(tree.divided() + 1, before);
+            }
+            assert_eq!(tree.divided(), 0);
+        }
+        // After a yes from `fits`, merges lead to a number.
+        let blocks: Vec<_> = core::iter::from_fn(|| tree.take(0).ok()).collect();
+        assert_eq!(tree.divided(), 38);
+        for block in blocks {
+            tree.release(block).unwrap();
+        }
+        assert_eq!(tree.fits(&count(&[4])), Ok(()));
+        assert_eq!(tree.splits(&count(&[4])), Err(TakeError::Exhausted));
+        while tree.splits(&count(&[4])).is_err() {
+            let step = tree.plan_merge().unwrap();
+            tree.commit(step).unwrap();
+        }
+        assert_eq!(tree.splits(&count(&[4])), Ok(0));
+        let mut tree = started(&mut memory, 2, &roots);
+        assert_eq!(tree.splits(&count(&[1])), Err(TakeError::Order));
+        assert_eq!(tree.take(2).unwrap().extent(), extent(32, 2));
     }
 
     #[test]
