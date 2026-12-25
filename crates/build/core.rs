@@ -30,11 +30,14 @@ pub(crate) struct Core {
     pub(crate) borrowed: &'static [&'static str],
     /// Every call of the core.
     pub(crate) calls: &'static [Call],
+    /// The calls that only read, each with the symbol Lean gave it. Lean lets such a
+    /// function borrow the caller's memory only when it has no `@[export]`.
+    pub(crate) readers: &'static [(&'static str, &'static str)],
 }
 
 /// One call of a core.
 pub(crate) struct Call {
-    /// The symbol its `@[export]` names, without the prefix.
+    /// The symbol its `@[export]` names, or [`Core::readers`] gives it, without the prefix.
     pub(crate) name: &'static str,
     /// The module that defines it.
     pub(crate) module: &'static str,
@@ -124,6 +127,14 @@ impl Core {
         let mut source = format!("#include \"{}\"\n", generated.display());
         for call in self.calls.iter().filter(|call| call.module == module) {
             let (prefix, name, c) = (self.prefix, call.name, call.c);
+            if let Some((_, symbol)) = self.readers.iter().find(|(reader, _)| *reader == name) {
+                // A second name for the same function. It does not compile if Lean gave
+                // the function another symbol.
+                source.push_str(&format!(
+                    "extern __typeof__({symbol}) {prefix}_{name} \
+                     __attribute__((alias(\"{symbol}\")));\n"
+                ));
+            }
             source.push_str(&format!(
                 "_Static_assert(__builtin_types_compatible_p(__typeof__({prefix}_{name}), {c}), \
                  \"{prefix}_{name} is not {c}\");\n"

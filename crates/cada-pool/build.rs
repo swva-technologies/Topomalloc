@@ -65,6 +65,7 @@ fn main() {
         ],
         borrowed: &[],
         calls: CALLS,
+        readers: &[],
     }
     .link();
 }

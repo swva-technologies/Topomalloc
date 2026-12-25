@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Proved allocator cores for Odo
 
-**Status (2026-12-25, v0.7.0):** specifications written and every statement below
+**Status (2026-12-25, v0.8.0):** specifications written and every statement below
 proved. All three cores run: each is proved to match its specification and linked into
-Rust. Odo can pin them. Work now is on what Odo's plan needs
-beyond the first brief. The Linux allocator that this repository used to hold
+Rust. Odo can pin them. Three calls beyond the first brief are done too, for what
+Odo's plan needs. The Linux allocator that this repository used to hold
 was retired in 0.5.0 (decision D9).
 
 ## Purpose
@@ -82,11 +82,19 @@ Names are in the namespaces `Cada.BlockTree`, `Cada.Pool` and
 | Ties go to the lowest offset (not in the brief) | `plan_lowest` |
 | Steps are bounded by the configuration | `drive_finishes` |
 | A caller can join it to a kernel model | `drive_simulates` |
+| `fits` says yes exactly when a whole list of blocks could be handed out now, in any arrangement (not in the brief) | `fits_ok_iff` |
+| After a yes, taking the list largest first is never refused by the allocator, and a refusal by the kernel loses nothing (not in the brief) | `fits_drive`, `fits_takeAll` |
+| Idle merges are found whenever there is one, end, and with nothing live restore the tree as it started (not in the brief) | `nextMerge_step`, `nextMerge_none`, `nextMerge_restores` |
 
 `drive` takes the kernel as a function `κ → Step → κ × Bool` over any state `κ`.
 `drive_simulates` carries any relation between `κ` and the tree through a whole
 `take`, provided each single step preserves it. That single-step fact is what Odo
 proves from seLe4n's theorems.
+
+`fits` counts bytes in wholly free regions, for each order that is wanted. A take of order
+`o` uses exactly `2^o` of them at every order up to `o`, whichever block it picks
+(`roomBytes_take`). So the answer depends only on what is live, and it stays right through
+any splits and merges (`fits_congr`).
 
 ### Pool
 
@@ -188,7 +196,8 @@ the proofs are in `lean/Cada/Refinement/BlockTree.lean`.
 
 | Fact | Theorem |
 |------|---------|
-| Planning and committing change the state and answer as the specification does, on every argument | `plan_eq`, `commit_eq` |
+| Planning and committing change the state and answer as the specification does, on every argument | `plan_eq`, `commit_eq`, `planMerge_eq` |
+| `fits` answers as the specification does, for every list with the counts it is given | `fits_eq` |
 | So does any sequence of them | `run_eq` |
 | `take` does what the specification's does, and changes nothing when it refuses | `take_eq` |
 | Starting accepts exactly the valid configurations that are within the limits below and fit the memory | `start_eq` |
@@ -200,8 +209,8 @@ the proofs are in `lean/Cada/Refinement/BlockTree.lean`.
 block to a root. `start` refuses anything else. The specification has none of these
 limits.
 
-**C ABI.** Each call takes the tree's memory and returns the same pointer. Its status is
-in word 0: 0 done, 1 bad configuration, 2 order too small, 3 exhausted, 4 not free, 5 not
+**C ABI.** Each call but `cada_tree_fits` takes the tree's memory and returns the same
+pointer. Its status is in word 0: 0 done, 1 bad configuration, 2 order too small, 3 exhausted, 4 not free, 5 not
 live, 6 too little memory or demands that overlap the trees. The steps are 0 take, 1 split, 2 merge, 3 release; `commit`
 reads any other number as release.
 
@@ -212,6 +221,8 @@ reads any other number as release.
 | `cada_tree_commit(tree, step, offset, order)` | |
 | `cada_tree_take(tree, order)` | words 2 and 3: the block's offset and order |
 | `cada_tree_place(words, at, demands, tree)` | the offset of block `i`, in word `at + 2i + 1` |
+| `cada_tree_fits(tree, wanted)` | returns the status, and writes nothing; `wanted` is 64 words, the number of blocks of each order |
+| `cada_tree_plan_merge(tree)` | as `cada_tree_plan`; status 3 if there is no merge |
 
 Before `cada_tree_start`, the caller writes the offset of root `r` in word `6 + 3r` and
 its order in word `7 + 3r`. The memory has at least 6 words. Before `cada_tree_place`, on
@@ -219,13 +230,13 @@ a tree that has just started, it writes the order of demand `i` in word `at + 2i
 the trees. If the call is refused, some demands may have been served, so start again.
 
 **Rust.** `cada_tree::BlockTree<'a, T>`: `words`, `start`, `plan`, `commit`, `take`,
-`release`, `place`. Committing a take returns a `Block<T>`, which is not `Copy`. `place`
+`release`, `place`, `fits`, `plan_merge`. Committing a take returns a `Block<T>`, which is not `Copy`. `place`
 starts a tree with a list of blocks already taken, in any order, and returns no tree if it
 is refused.
 
 **Bookkeeping.** `8 * (6 + 3 * roots + sum of 2^(levels + 1))` bytes, where a root's
 `levels` is its order less the smallest block's. `place` needs 16 more bytes for each
-block it places. The compiled core is 2,152 bytes of
+block it places. The compiled core is 2,856 bytes of
 code and no data.
 
 | Roots | Smallest block | Bytes |
@@ -237,9 +248,12 @@ code and no data.
 
 **Work per call.** `plan` reads each root at most twice and then walks down at most 30
 levels. `commit` reads each root at most once and then walks up at most 30 levels.
-`take` repeats both once for each step it needs (condition 8 below). `place` passes over
+`take` repeats both once for each step it needs (condition 9 below). `place` passes over
 the demands 65 times and takes once for each. `start` works once
-over the words.
+over the words. `fits` walks over the trees once for each order that is wanted, and
+`plan_merge` at most once. A walk uses no stack. `fits` skips every part without a free
+block large enough to count, and `plan_merge` every part without one above the smallest
+size.
 
 **Instructions per call.** Measured as for the pool, on four roots of 1 GiB with 64 KiB
 blocks, so 14 levels. Half of the first root is taken in smallest blocks, and the other
@@ -256,12 +270,20 @@ from an undivided half and includes the splits.
 | `release` | 340.0 | 465.0 |
 | `take`, with a block of its order free | 623.0 | 838.0 |
 | `take`, with the splits it needs | 1,178.3 | 1,596.8 |
+| `plan_merge` | 340.0 | 324.0 |
+| `fits`, for 3 orders | 960.0 | 1,277.0 |
+| `fits`, for each separate free block | 99.1 | 70.2 |
+
+The last row is one call on a tree with 4,096 smallest blocks free, no two of them side by
+side, divided by 4,096. That row and `plan_merge` have a budget of 32 instructions over
+the Rust version instead of 16: the core's walk takes one step for each move up or
+down, and neither call is on a path that a guest waits for.
 
 The Rust version is higher because it checks its array bounds at run time and the core
 has proved them. It is safe Rust with the same layout and algorithm, not the fastest
 Rust possible.
 
-What is trusted is what the pool trusts. 6,696 calls, among them 100 placements, answered by the specification are
+What is trusted is what the pool trusts. 6,737 calls, among them 100 placements, answered by the specification are
 replayed on the host and on the emulated target.
 
 ### Region heap
@@ -396,7 +418,9 @@ they hold, which the brief did not spell out.
 7. **`take_many(k)` may return fewer than `k`.** It returns what is free up to `k`
    and refuses only when nothing is. This was a choice; all-or-nothing is a small
    change. One call also takes no more than the batch limit fixed at start.
-8. **One `take` can need many kernel calls.** With lazy merging the bound is
+8. **A yes from `fits` holds for blocks taken largest first**, and while nothing else is
+   taken. In another order an early small block can spoil room that a large one needs.
+9. **One `take` can need many kernel calls.** With lazy merging the bound is
    `max(maxOrder - k, 2^(k - minOrder) - 1) + 1`. Rebuilding 1 GiB from 2 MiB
    blocks can take 511 merges. If the kernel refuses part way, the splits and
    merges it accepted remain, and no live block has changed.
@@ -412,8 +436,12 @@ they hold, which the brief did not spell out.
 | 5 | Instructions per call on AArch64, beside the same operation in plain Rust | done | |
 | 6 | Hand back to Odo | done, at commit `fc3292a` | |
 | 7 | Empty a pool in place, keeping old handles refused | done | MM4 |
-| 8 | Block tree: say before any kernel call whether a list of blocks fits | next | MM2.2, MM6.3 |
-| 9 | Block tree: name merges to make in idle time | next | MM2.4, MM6.4 |
+| 8 | Block tree: say before any kernel call whether a list of blocks fits | done | MM2.2, MM6.3 |
+| 9 | Block tree: name merges to make in idle time | done | MM2.4, MM6.4 |
+
+A call that hands out a block at an address the caller picks is not needed. `commit`
+already accepts any split and take that fits the tree, and a range that must go to one
+owner, such as a window that a device can reach, can be a root or a tree of its own.
 
 Odo's VM2.8 confirmed how a Lean core is linked into Rust; see decision D11.
 

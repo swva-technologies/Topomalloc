@@ -1,5 +1,7 @@
 -- SPDX-License-Identifier: MIT
 import Cada.Core.TreeStart
+import Cada.Core.TreeFits
+import Cada.Core.TreeMerge
 import Cada.Core.TreePlace
 import Cada.Theorems.Placement
 
@@ -590,6 +592,42 @@ theorem start_eq (mn n len : UInt64) (s : Roots len) :
     have h1' : len.toNat < wordsOf c := h1
     have := h.2.2; omega
 
+/-! ## Merges in idle time -/
+
+/-- What a plan of an idle merge answered. -/
+noncomputable def BlockTree.planMergeReply (p : BlockTree) : Reply :=
+  if (p.mem.read 0).toNat = 0 then
+    .next (stepOf (p.mem.read 1) ⟨(p.mem.read 2).toNat, (p.mem.read 3).toNat⟩)
+  else .done
+
+/-- `planMerge` names the merge the specification names, or says there is none when
+the specification does. -/
+theorem planMerge_eq (p : BlockTree) : Cada.BlockTree.exec p.state .planMerge =
+    ((planMerge p).state, (planMerge p).planMergeReply) := by
+  have h := p.wf
+  have hs : 4 ≤ p.mem.size := by have := h.table; omega
+  have es : (planMerge p).state = p.state := (h.quiet (mergeFrom_quiet h 0)).2
+  have en : Cada.BlockTree.nextMerge p.state = (List.range' 0 (count p.mem - 0)).findSome? fun r =>
+      (treeOf p.mem r).firstMerge (offsetOf p.mem r) (levelOf p.mem r + minOf p.mem) := by
+    rw [Nat.sub_zero, ← List.range_eq_range']
+    simp only [Cada.BlockTree.nextMerge, BlockTree.state, stateOf, List.findSome?_map]
+    rfl
+  have hsp := mergeFrom_spec h 0
+  simp only [UInt64.toNat_zero] at hsp
+  rw [← en] at hsp
+  rw [es]
+  unfold Cada.BlockTree.exec BlockTree.planMergeReply
+  cases hn : Cada.BlockTree.nextMerge p.state with
+  | none =>
+    rw [hn] at hsp
+    have : (planMerge p).mem = status p.mem hs 3 := hsp
+    simp only [this, read_status]; rfl
+  | some b =>
+    rw [hn] at hsp
+    obtain ⟨y, o, e, rfl⟩ := hsp
+    have : (planMerge p).mem = answer p.mem hs 2 y o := e
+    simp [this, answer, Mem.read_set, stepOf]
+
 /-! ## Any sequence of calls -/
 
 /-- One call of the compiled interface, with the arguments it takes. -/
@@ -598,16 +636,20 @@ inductive Call where
   | plan (o : UInt64)
   /-- `cada_tree_commit`. -/
   | commit (kind off ord : UInt64)
+  /-- `cada_tree_plan_merge`. -/
+  | planMerge
 
 /-- Runs a call. -/
 def Call.run (p : BlockTree) : Call → BlockTree
   | .plan o => BlockTree.plan p o
   | .commit kind off ord => BlockTree.commit p kind off ord
+  | .planMerge => BlockTree.planMerge p
 
 /-- The specification's request. -/
 noncomputable def Call.request : Call → Request
   | .plan o => .plan o.toNat
   | .commit kind off ord => .commit (stepOf kind ⟨off.toNat, ord.toNat⟩)
+  | .planMerge => .planMerge
 
 /-- Any sequence of calls leaves the state the specification's would. -/
 theorem run_eq (cs : List Call) (p : BlockTree) : (cs.foldl Call.run p).state =
@@ -620,6 +662,7 @@ theorem run_eq (cs : List Call) (p : BlockTree) : (cs.foldl Call.run p).state =
     cases c with
     | plan o => exact (congrArg Prod.fst (plan_eq p o)).symm
     | commit kind off ord => exact (congrArg Prod.fst (commit_eq p kind off ord)).symm
+    | planMerge => exact (congrArg Prod.fst (planMerge_eq p)).symm
 
 /-! ## Placement -/
 
@@ -1031,5 +1074,289 @@ theorem place_eq (len a n : UInt64) (s : Tail len) {c : Cada.BlockTree.Config}
         (ds.mergeSort fun a b => decide (b.order ≤ a.order)) with r | ⟨placed, s'⟩
     · exact ⟨r, rfl⟩
     · exact absurd (small.mpr fun d h => takeAll_small s.tree hr d (hperm.mem_iff.mpr h)) hk
+
+/-! ## Admission -/
+
+/-- The words of `c` say how many of the demands there are of each order. -/
+def Tallies (c : Wanted) (ds : List Cada.BlockTree.Demand) : Prop :=
+  (∀ d ∈ ds, d.order < 64) ∧
+    ∀ k < 64, (c.mem.read k).toNat = (ds.filter fun d => d.order = k).length
+
+theorem demandBytes_step (k : Nat) (ds : List Cada.BlockTree.Demand) :
+    Cada.BlockTree.demandBytes k ds =
+      Cada.BlockTree.demandBytes (k + 1) ds + (ds.filter fun d => d.order = k).length * 2 ^ k := by
+  induction ds with
+  | nil => simp [Cada.BlockTree.demandBytes]
+  | cons d ds ih =>
+    rw [Cada.BlockTree.demandBytes_cons, Cada.BlockTree.demandBytes_cons, ih, List.filter_cons]
+    rcases Nat.lt_trichotomy d.order k with h | h | h
+    · simp [show ¬ k ≤ d.order by omega, show ¬ k + 1 ≤ d.order by omega,
+        show ¬ d.order = k by omega]
+    · subst h
+      simp [show ¬ d.order + 1 ≤ d.order by omega, Nat.add_mul]; omega
+    · simp [show k ≤ d.order by omega, show k + 1 ≤ d.order by omega,
+        show ¬ d.order = k by omega]; omega
+
+theorem noneBelow_iff (c : Wanted) (mn k : UInt64) : noneBelow c mn k = true ↔
+    ∀ i, k.toNat ≤ i → i < 64 → i < mn.toNat → (c.mem.read i).toNat = 0 := by
+  induction k using noneBelow.induct (c := c) (mn := mn) with
+  | case1 k hk h0 ih =>
+    have h1 : k.toNat < 64 := hk.1
+    have e : (k + 1).toNat = k.toNat + 1 := by rw [UInt64.toNat_add]; simp; omega
+    rw [noneBelow, dif_pos hk, if_pos h0, ih, e]
+    rw [Mem.get_eq] at h0
+    constructor
+    · intro h i h2 h3 h4
+      rcases Nat.eq_or_lt_of_le h2 with rfl | h2
+      · rw [h0]; rfl
+      · exact h i h2 h3 h4
+    · exact fun h i h2 => h i (by omega)
+  | case2 k hk h0 =>
+    rw [noneBelow, dif_pos hk, if_neg h0]
+    refine ⟨fun h => (nomatch h), fun h => absurd ?_ h0⟩
+    rw [Mem.get_eq]
+    exact UInt64.toNat_inj.mp (h _ (Nat.le_refl _) hk.1 hk.2)
+  | case3 k hk =>
+    rw [noneBelow, dif_neg hk]
+    refine ⟨fun _ i h1 h2 h3 => (hk ⟨?_, ?_⟩).elim, fun _ => rfl⟩
+    · show k.toNat < 64; omega
+    · show k.toNat < mn.toNat; omega
+
+/-- From order `k` down, `fitsFrom` finds every order at which too much is wanted. -/
+theorem fitsFrom_spec {m : Mem} (h : Wf m) (c : Wanted) {ds : List Cada.BlockTree.Demand}
+    (ht : Tallies c ds) (k need : UInt64) (hk : k < 64) :
+    need.toNat * 2 ^ (k.toNat + 1) = Cada.BlockTree.demandBytes (k.toNat + 1) ds →
+    need.toNat * 2 ^ (k.toNat + 1) ≤ 2 ^ (46 + minOf m) →
+    (fitsFrom m h c k need hk = 0 ∧ ∀ d ∈ ds, minOf m ≤ d.order → d.order ≤ k.toNat →
+        Cada.BlockTree.demandBytes d.order ds ≤ (stateOf m).roomBytes d.order) ∨
+      (fitsFrom m h c k need hk = 3 ∧ ∃ d ∈ ds,
+        ¬ Cada.BlockTree.demandBytes d.order ds ≤ (stateOf m).roomBytes d.order) := by
+  -- what is wanted so far is small, so sums of it do not overflow
+  have small : ∀ {k need : Nat}, minOf m ≤ k → need * 2 ^ (k + 1) ≤ 2 ^ (46 + minOf m) →
+      need ≤ 2 ^ 45 := by
+    intro k need h1 h2
+    have h3 : 2 ^ (46 + minOf m) ≤ 2 ^ 45 * 2 ^ (k + 1) := by
+      rw [← Nat.pow_add]; exact Nat.pow_le_pow_right (by decide) (by omega)
+    exact Nat.le_of_mul_le_mul_right (Nat.le_trans h2 h3) (Nat.two_pow_pos _)
+  have tally : ∀ {k : UInt64}, k < 64 → Cada.BlockTree.demandBytes k.toNat ds =
+      Cada.BlockTree.demandBytes (k.toNat + 1) ds + (c.mem.read k.toNat).toNat * 2 ^ k.toNat := by
+    intro k hk; rw [ht.2 k.toNat hk]; exact demandBytes_step ..
+  have absent : ∀ {k : UInt64}, k < 64 → (c.mem.read k.toNat).toNat = 0 → ∀ d ∈ ds,
+      d.order ≠ k.toNat := by
+    intro k hk h0 d hd e
+    rw [ht.2 k.toNat hk, List.length_eq_zero_iff, List.filter_eq_nil_iff] at h0
+    exact h0 d hd (by simpa using e)
+  have twice : ∀ n k : Nat, (n + n) * 2 ^ k = n * 2 ^ (k + 1) := by
+    intro n k; rw [Nat.pow_succ, Nat.mul_comm (2 ^ k), ← Nat.mul_assoc]; congr 1; omega
+  -- what the room at this order is
+  have room : ∀ {k : UInt64}, m.read 4 ≤ k →
+      (rooms m h (k - m.read 4) 0 0).toNat * 2 ^ k.toNat = (stateOf m).roomBytes k.toNat ∧
+        (stateOf m).roomBytes k.toNat ≤ 2 ^ (46 + minOf m) := by
+    intro k hk
+    have hk' : minOf m ≤ k.toNat := hk
+    have et : (k - m.read 4).toNat = k.toNat - minOf m := toNat_sub hk
+    have h1 := roomFrom_le h (k.toNat - minOf m) _ 0 rfl
+    have h2 : (count m - 0) * 2 ^ 30 ≤ 2 ^ 46 := by have := h.few; omega
+    have h3 := roomFrom_bytes h (k.toNat - minOf m)
+    rw [show k.toNat - minOf m + minOf m = k.toNat by omega] at h3
+    have h4 := Nat.le_mul_of_pos_right (roomFrom m (k.toNat - minOf m) 0)
+      (Nat.two_pow_pos (k.toNat - minOf m))
+    have h5 := rooms_spec h (k - m.read 4) 0 0 (by
+      rw [et, UInt64.toNat_zero]; omega)
+    rw [et, UInt64.toNat_zero, Nat.zero_add] at h5
+    refine ⟨by rw [h5, h3], ?_⟩
+    rw [h3, show 2 ^ k.toNat = 2 ^ (k.toNat - minOf m) * 2 ^ minOf m by
+      rw [← Nat.pow_add]; congr 1; omega, ← Nat.mul_assoc, Nat.pow_add]
+    exact Nat.mul_le_mul_right _ (Nat.le_trans h1 h2)
+  induction k, need, hk using fitsFrom.induct (m := m) (h := h) (c := c) with
+  | case1 k need hk mn hmn n h0 hp ih =>
+    intro h1 h2
+    have hp' : 0 < k.toNat := hp
+    simp only [mn, Mem.get_eq, UInt64.reduceToNat] at hmn
+    simp only [n, Mem.get_eq] at h0
+    have h0 := congrArg UInt64.toNat h0
+    have hs := small (show minOf m ≤ k.toNat from hmn) h2
+    have e1 : (k - 1).toNat + 1 = k.toNat := by rw [pred_toNat hp']; omega
+    have e2 : (need + need).toNat = need.toNat + need.toNat := by rw [UInt64.toNat_add]; omega
+    have hb := tally hk
+    rw [h0] at hb
+    simp only [UInt64.toNat_zero, Nat.zero_mul, Nat.add_zero] at hb
+    rw [e1, e2, twice, hb] at ih
+    have eq : fitsFrom m h c k need hk = fitsFrom m h c (k - 1) (need + need)
+        (by show (k - 1).toNat < 64; have : k.toNat < 64 := hk; omega) := by
+      rw [fitsFrom]
+      simp only [Mem.get_eq, UInt64.reduceToNat]
+      rw [if_pos hmn, if_pos (UInt64.toNat_inj.mp h0), dif_pos hp]
+    rw [eq]
+    rcases ih h1 h2 with ⟨r1, r2⟩ | r
+    · refine .inl ⟨r1, fun d hd h3 h4 => r2 d hd h3 ?_⟩
+      have := absent hk h0 d hd; omega
+    · exact .inr r
+  | case2 k need hk mn hmn n h0 hp =>
+    intro h1 h2
+    have hp' : ¬ 0 < k.toNat := hp
+    simp only [mn, Mem.get_eq, UInt64.reduceToNat] at hmn
+    simp only [n, Mem.get_eq] at h0
+    refine .inl ⟨?_, fun d hd h3 h4 => ?_⟩
+    · rw [fitsFrom]
+      simp only [Mem.get_eq, UInt64.reduceToNat]
+      rw [if_pos hmn, if_pos h0, dif_neg hp]
+    · have := absent hk (congrArg UInt64.toNat h0) d hd; omega
+  | case3 k need hk mn hmn n h0 r hr hp ih =>
+    intro h1 h2
+    have hp' : 0 < k.toNat := hp
+    simp only [mn, Mem.get_eq, UInt64.reduceToNat] at hmn
+    simp only [n, Mem.get_eq] at h0
+    simp only [r, n, mn, Mem.get_eq, UInt64.reduceToNat] at hr
+    have hs := small (show minOf m ≤ k.toNat from hmn) h2
+    obtain ⟨r1, r2⟩ := room hmn
+    have hb := tally hk
+    have e1 : (k - 1).toNat + 1 = k.toNat := by rw [pred_toNat hp']; omega
+    have hr1 : (c.mem.read k.toNat).toNat ≤ (rooms m h (k - m.read 4) 0 0).toNat := hr.1
+    have hr2 : (need + need + c.mem.read k.toNat).toNat ≤
+        (rooms m h (k - m.read 4) 0 0).toNat := hr.2
+    have hrs : (rooms m h (k - m.read 4) 0 0).toNat ≤ 2 ^ 46 := by
+      rw [← r1] at r2
+      refine Nat.le_of_mul_le_mul_right (Nat.le_trans r2 ?_) (Nat.two_pow_pos k.toNat)
+      rw [← Nat.pow_add]
+      exact Nat.pow_le_pow_right (by decide) (by have : minOf m ≤ k.toNat := hmn; omega)
+    have e2 : (need + need + c.mem.read k.toNat).toNat =
+        need.toNat + need.toNat + (c.mem.read k.toNat).toNat := by
+      rw [UInt64.toNat_add, UInt64.toNat_add]; omega
+    have hm := Nat.mul_le_mul_right (2 ^ k.toNat) hr2
+    simp only [n, Mem.get_eq] at ih
+    rw [e1, e2, Nat.add_mul, twice, h1, ← hb] at ih
+    rw [e2, r1, Nat.add_mul, twice, h1, ← hb] at hm
+    have eq : fitsFrom m h c k need hk = fitsFrom m h c (k - 1) (need + need + c.mem.read k.toNat)
+        (by show (k - 1).toNat < 64; have : k.toNat < 64 := hk; omega) := by
+      rw [fitsFrom]
+      simp only [Mem.get_eq, UInt64.reduceToNat]
+      rw [if_pos hmn, if_neg h0, if_pos hr, dif_pos hp]
+    rw [eq]
+    rcases ih rfl (Nat.le_trans hm r2) with ⟨s1, s2⟩ | s
+    · refine .inl ⟨s1, fun d hd h3 h4 => ?_⟩
+      rcases Nat.eq_or_lt_of_le h4 with h4 | h4
+      · rw [h4]; exact hm
+      · exact s2 d hd h3 (by omega)
+    · exact .inr s
+  | case4 k need hk mn hmn n h0 r hr hp =>
+    intro h1 h2
+    have hp' : ¬ 0 < k.toNat := hp
+    simp only [mn, Mem.get_eq, UInt64.reduceToNat] at hmn
+    simp only [n, Mem.get_eq] at h0
+    simp only [r, n, mn, Mem.get_eq, UInt64.reduceToNat] at hr
+    have hs := small (show minOf m ≤ k.toNat from hmn) h2
+    obtain ⟨r1, r2⟩ := room hmn
+    have hb := tally hk
+    have hr1 : (c.mem.read k.toNat).toNat ≤ (rooms m h (k - m.read 4) 0 0).toNat := hr.1
+    have hr2 : (need + need + c.mem.read k.toNat).toNat ≤
+        (rooms m h (k - m.read 4) 0 0).toNat := hr.2
+    have hrs : (rooms m h (k - m.read 4) 0 0).toNat ≤ 2 ^ 46 := by
+      rw [← r1] at r2
+      refine Nat.le_of_mul_le_mul_right (Nat.le_trans r2 ?_) (Nat.two_pow_pos k.toNat)
+      rw [← Nat.pow_add]
+      exact Nat.pow_le_pow_right (by decide) (by have : minOf m ≤ k.toNat := hmn; omega)
+    have e2 : (need + need + c.mem.read k.toNat).toNat =
+        need.toNat + need.toNat + (c.mem.read k.toNat).toNat := by
+      rw [UInt64.toNat_add, UInt64.toNat_add]; omega
+    have hm := Nat.mul_le_mul_right (2 ^ k.toNat) hr2
+    rw [e2, r1, Nat.add_mul, twice, h1, ← hb] at hm
+    refine .inl ⟨?_, fun d hd h3 h4 => ?_⟩
+    · rw [fitsFrom]
+      simp only [Mem.get_eq, UInt64.reduceToNat]
+      rw [if_pos hmn, if_neg h0, if_pos hr, dif_neg hp]
+    · rw [show d.order = k.toNat by omega]; exact hm
+  | case5 k need hk mn hmn n h0 r hr =>
+    intro h1 h2
+    simp only [mn, Mem.get_eq, UInt64.reduceToNat] at hmn
+    simp only [n, Mem.get_eq] at h0
+    simp only [r, n, mn, Mem.get_eq, UInt64.reduceToNat] at hr
+    have hs := small (show minOf m ≤ k.toNat from hmn) h2
+    obtain ⟨r1, r2⟩ := room hmn
+    have hb := tally hk
+    refine .inr ⟨?_, ?_⟩
+    · rw [fitsFrom]
+      simp only [Mem.get_eq, UInt64.reduceToNat]
+      rw [if_pos hmn, if_neg h0, if_neg hr]
+    · have hne : ds.filter (fun d => d.order = k.toNat) ≠ [] := by
+        intro e
+        refine h0 (UInt64.toNat_inj.mp ?_)
+        rw [ht.2 k.toNat hk, e]; rfl
+      obtain ⟨d, hd⟩ := List.exists_mem_of_ne_nil _ hne
+      obtain ⟨hd, hk'⟩ := List.mem_filter.mp hd
+      simp only [decide_eq_true_eq] at hk'
+      refine ⟨d, hd, fun hle => hr ?_⟩
+      have hrs : (rooms m h (k - m.read 4) 0 0).toNat ≤ 2 ^ 46 := by
+        rw [← r1] at r2
+        refine Nat.le_of_mul_le_mul_right (Nat.le_trans r2 ?_) (Nat.two_pow_pos k.toNat)
+        rw [← Nat.pow_add]
+        exact Nat.pow_le_pow_right (by decide) (by have : minOf m ≤ k.toNat := hmn; omega)
+      rw [hk', hb, ← h1, ← twice, ← Nat.add_mul, ← r1] at hle
+      have hle := Nat.le_of_mul_le_mul_right hle (Nat.two_pow_pos _)
+      have e2 : (need + need + c.mem.read k.toNat).toNat =
+          need.toNat + need.toNat + (c.mem.read k.toNat).toNat := by
+        rw [UInt64.toNat_add, UInt64.toNat_add]; omega
+      exact ⟨show (c.mem.read k.toNat).toNat ≤ (rooms m h (k - m.read 4) 0 0).toNat by omega, by
+        rw [UInt64.le_iff_toNat_le, e2]; exact hle⟩
+  | case6 k need hk mn hmn =>
+    intro h1 h2
+    simp only [mn, Mem.get_eq, UInt64.reduceToNat] at hmn
+    refine .inl ⟨?_, fun d hd h3 h4 => ?_⟩
+    · rw [fitsFrom]
+      simp only [Mem.get_eq, UInt64.reduceToNat]
+      rw [if_neg hmn]
+    · exact absurd (show minOf m ≤ k.toNat by omega) hmn
+
+/-- `cada_tree_fits` gives the specification's answer, for any list of demands with
+those numbers of each order. -/
+theorem fits_eq (p : BlockTree) (c : Wanted) {ds : List Cada.BlockTree.Demand} (ht : Tallies c ds) :
+    Cada.BlockTree.fits p.state ds =
+      if fitsAll p c = 0 then .ok () else .error (refusalOf (fitsAll p c).toNat) := by
+  have h := p.wf
+  have hn := noneBelow_iff c (p.mem.get 4 (by have := h.table; simp; omega)) 0
+  have e4 : (p.mem.get 4 (by have := h.table; simp; omega)).toNat = minOf p.mem := by
+    rw [Mem.get_eq]; rfl
+  rw [e4] at hn
+  have hmo : p.state.minOrder = minOf p.mem := rfl
+  unfold fitsAll
+  by_cases hb : noneBelow c (p.mem.get 4 (by have := h.table; simp; omega)) 0 = true
+  · rw [if_pos hb]
+    have hlow : ∀ d ∈ ds, minOf p.mem ≤ d.order := by
+      intro d hd
+      refine Nat.le_of_not_lt fun hlt => ?_
+      have := hn.mp hb d.order (by simp) (ht.1 d hd) hlt
+      rw [ht.2 _ (ht.1 d hd), List.length_eq_zero_iff, List.filter_eq_nil_iff] at this
+      exact this d hd (by simp)
+    have h0 : Cada.BlockTree.demandBytes ((63 : UInt64).toNat + 1) ds = 0 := by
+      have : ds.filter (fun d => decide ((63 : UInt64).toNat + 1 ≤ d.order)) = [] := by
+        rw [List.filter_eq_nil_iff]
+        intro d hd
+        have := ht.1 d hd
+        simp only [UInt64.reduceToNat, decide_eq_true_eq]; omega
+      unfold Cada.BlockTree.demandBytes
+      rw [this]; rfl
+    rcases fitsFrom_spec h c ht 63 0 (by decide) (by rw [h0]; simp) (by simp) with
+      ⟨r1, r2⟩ | ⟨r1, d, hd, r2⟩
+    · rw [r1, if_pos rfl]
+      exact Cada.BlockTree.fits_ok.mpr fun d hd => ⟨hlow d hd, r2 d hd (hlow d hd) (by
+        have := ht.1 d hd; simp only [UInt64.reduceToNat]; omega)⟩
+    · rw [r1, if_neg (by decide)]
+      unfold Cada.BlockTree.fits
+      rw [if_neg (by
+          simp only [List.any_eq_true, decide_eq_true_eq, not_exists, not_and, hmo]
+          exact fun d hd => by have := hlow d hd; omega),
+        if_neg (by
+          simp only [List.all_eq_true, decide_eq_true_eq]
+          exact fun h' => r2 (h' d hd))]
+      rfl
+  · rw [if_neg hb, if_neg (by decide)]
+    have : ∃ d ∈ ds, d.order < minOf p.mem := by
+      refine Classical.byContradiction fun hno => hb (hn.mpr fun i _ h1 h2 => ?_)
+      rw [ht.2 i h1, List.length_eq_zero_iff, List.filter_eq_nil_iff]
+      intro d hd e
+      exact hno ⟨d, hd, by simp only [decide_eq_true_eq] at e; omega⟩
+    unfold Cada.BlockTree.fits
+    rw [if_pos (by simpa [hmo] using this)]
+    rfl
 
 end Cada.Core.BlockTree

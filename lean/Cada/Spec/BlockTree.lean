@@ -17,6 +17,8 @@ not call `commit`.
 * `commit s step` validates and applies one step.
 * `drive` is the caller's loop, with the kernel as a parameter.
 * `place` is boot-time placement: largest demand first.
+* `fits s demands` says whether all the demands could be taken now, before any is.
+* `nextMerge s` names a merge that could be made now, for a caller with time to spare.
 
 Splits come before merges: free buddies are joined only when no free block is
 large enough.
@@ -92,6 +94,13 @@ def firstMerge (base o : Nat) : Tree → Option Block
   | node free free => some ⟨base, o⟩
   | node l u => (l.firstMerge base (o - 1)).or (u.firstMerge (base + 2 ^ (o - 1)) (o - 1))
   | _ => none
+
+/-- The largest wholly free blocks, divided or not, of order at least `k`. -/
+def regions (k base o : Nat) (t : Tree) : List Block :=
+  if t.isFree then (if k ≤ o then [⟨base, o⟩] else [])
+  else match t with
+    | node l u => l.regions k base (o - 1) ++ u.regions k (base + 2 ^ (o - 1)) (o - 1)
+    | _ => []
 
 end Tree
 
@@ -329,6 +338,31 @@ def demandBytes (k : Nat) (demands : List Demand) : Nat :=
 /-- Bytes in the roots of order at least `k`. -/
 def Config.rootBytes (c : Config) (k : Nat) : Nat := bytes (c.roots.filter (k ≤ ·.order))
 
+/-! ## Admission while running -/
+
+/-- The largest wholly free blocks of order at least `k`, over all roots. -/
+def State.regions (s : State) (k : Nat) : List Block :=
+  s.roots.flatMap fun (r, t) => t.regions k r.offset r.order
+
+/-- Bytes that could be handed out as blocks of order `k`. -/
+def State.roomBytes (s : State) (k : Nat) : Nat := bytes (s.regions k)
+
+/-- Whether every demand can be met from what is free now, all together. It takes
+nothing. Only orders that somebody asks for need a look. -/
+def fits (s : State) (demands : List Demand) : Except Refusal Unit :=
+  if demands.any (·.order < s.minOrder) then .error .badOrder
+  else if demands.all fun d => demandBytes d.order demands ≤ s.roomBytes d.order then .ok ()
+  else .error .exhausted
+
+/-! ## Merging in idle time -/
+
+/-- The first block, over all roots, whose two halves are both free leaves. -/
+def nextMerge (s : State) : Option Block :=
+  s.roots.findSome? fun (r, t) => t.firstMerge r.offset r.order
+
+/-- Number of divided blocks, so the most merges that can follow each other. -/
+def State.nodes (s : State) : Nat := (s.roots.map (·.2.nodes)).sum
+
 /-! ## The core's interface
 
 Every call a caller can make, as one total function. A refusal comes with the
@@ -342,6 +376,8 @@ inductive Request where
   | commit (step : Step)
   /-- The kernel refused this step. -/
   | abort (step : Step)
+  /-- Is there a merge that could be made now? -/
+  | planMerge
   deriving DecidableEq, Repr
 
 /-- An answer. -/
@@ -365,5 +401,9 @@ def exec (s : State) : Request → State × Reply
     | .ok s' => (s', .done)
     | .error r => (s, .refused r)
   | .abort _ => (s, .done)
+  | .planMerge =>
+    match nextMerge s with
+    | some p => (s, .next (.merge p))
+    | none => (s, .done)
 
 end Cada.BlockTree

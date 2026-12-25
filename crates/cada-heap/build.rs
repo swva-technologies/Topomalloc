@@ -62,6 +62,7 @@ fn main() {
             "TreePlace",
         ],
         calls: CALLS,
+        readers: &[],
     }
     .link();
 }

@@ -137,6 +137,44 @@ example (hc : c.Valid) {demands : List Demand} {blocks : List Block}
     (hi : ∀ b ∈ blocks, ∃ r ∈ c.roots, b.Inside r) : ∃ r, place c demands = .ok r :=
   place_optimal hc hmin ho hd hi
 
+-- While running, `fits` says yes exactly when blocks of all the wanted orders could be
+-- handed out together from what is free now, in any arrangement whatever.
+example (hs : s.Invariant) (demands : List Demand) :
+    fits s demands = .ok () ↔ (∀ d ∈ demands, s.minOrder ≤ d.order) ∧
+      ∃ blocks : List Block, blocks.map (·.order) = demands.map (·.order) ∧
+        blocks.Pairwise Block.Disjoint ∧ ∀ b ∈ blocks, s.Available b := fits_ok_iff hs demands
+
+-- After a yes, take the demands largest first. Whatever the kernel answers, the
+-- allocator refuses none of them: each gets its block and the others still fit, or
+-- the kernel refused a step, and then nothing is lost and all that are left still fit.
+example {κ : Type} (call : κ → Step → κ × Bool) (x : κ) (hs : s.Invariant) {d : Demand}
+    {rest : List Demand} (hd : ∀ e ∈ rest, e.order ≤ d.order) (h : fits s (d :: rest) = .ok ()) :
+    let r := drive call d.order (s.config.stepBound d.order) x s
+    r.state.Invariant ∧
+      ((∃ b, r.result = .ok b ∧ b.order = d.order ∧ r.state.live.Perm (b :: s.live) ∧
+          fits r.state rest = .ok ()) ∨
+        ∃ step, r.result = .error (.failed step) ∧ r.state.live = s.live ∧
+          fits r.state (d :: rest) = .ok ()) := fits_drive call x hs hd h
+
+-- The answer depends only on the roots and the live blocks, and not on the order of
+-- the list.
+example (hs : s.Invariant) (hs' : s'.Invariant) (hc : s'.config = s.config)
+    (hl : s'.live.Perm s.live) (demands : List Demand) : fits s' demands = fits s demands :=
+  fits_congr hs hs' hc hl demands
+example {as bs : List Demand} (h : as.Perm bs) : fits s as = fits s bs := fits_perm h
+
+-- For idle time: a merge that is named can be made, touches no live block and leaves one
+-- divided block fewer. When none is named, no merge can be made.
+example (hs : s.Invariant) {p : Block} (h : nextMerge s = some p) :
+    ∃ s', commit s (.merge p) = .ok s' ∧ s'.Invariant ∧ s'.config = s.config ∧
+      s'.live = s.live ∧ s'.nodes + 1 = s.nodes := nextMerge_step hs h
+example (h : nextMerge s = none) (p : Block) : commit s (.merge p) = .error .notFree :=
+  nextMerge_none h p
+
+-- With everything given back and every merge made, the tree is as it started.
+example (hs : s.Invariant) (hl : s.live = []) (h : nextMerge s = none) :
+    start s.config = .ok s := nextMerge_restores hs hl h
+
 end BlockTree
 
 /-! ### The block tree that runs
@@ -176,6 +214,17 @@ example (o : UInt64) :
     | .ok b => BlockTree.take p.state o.toNat = .ok (b, (take p o).state)
     | .error r => BlockTree.take p.state o.toNat = .error r ∧ (take p o).state = p.state :=
   take_eq p o
+example : BlockTree.exec p.state .planMerge = ((planMerge p).state, (planMerge p).planMergeReply) :=
+  planMerge_eq p
+
+-- Admission: the caller gives the number of blocks it wants of each order, and the
+-- answer is the specification's for every list with those numbers. The call only reads.
+example (c : Wanted) (ds : List BlockTree.Demand) : Tallies c ds ↔
+    (∀ d ∈ ds, d.order < 64) ∧
+      ∀ k < 64, (c.mem.read k).toNat = (ds.filter fun d => d.order = k).length := Iff.rfl
+example (c : Wanted) {ds : List BlockTree.Demand} (h : Tallies c ds) :
+    BlockTree.fits p.state ds =
+      if fitsAll p c = 0 then .ok () else .error (refusalOf (fitsAll p c).toNat) := fits_eq p c h
 
 -- Every step has a number, and no other number is accepted as another step.
 example (b : Block) : stepOf 0 b = .take b ∧ stepOf 1 b = .split b ∧

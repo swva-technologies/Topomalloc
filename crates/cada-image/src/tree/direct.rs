@@ -182,6 +182,87 @@ impl<'a> Direct<'a> {
         None
     }
 
+    /// The first node after `node`, of this level, that is not below it, going up as
+    /// far as needed.
+    #[inline]
+    fn after(root: Root, mut node: usize, mut level: u32) -> Option<(usize, u32)> {
+        while level < root.level {
+            if node & 1 == 0 {
+                return Some((node + 1, level));
+            }
+            node /= 2;
+            level += 1;
+        }
+        None
+    }
+
+    /// How many blocks of this level the wholly free regions hold.
+    #[inline]
+    fn room(&self, wanted: u32) -> u64 {
+        let mut room = 0;
+        for r in 0..self.memory[COUNT] as usize {
+            let root = self.root(r);
+            let mut at = (wanted <= root.level).then_some((1, root.level));
+            while let Some((node, level)) = at {
+                let word = self.memory[root.at + node];
+                if word >> (31 + level) & 1 != 0 {
+                    room += 1 << (level - wanted);
+                } else if wanted < level && word << 2 >> (33 + wanted) != 0 {
+                    at = Some((2 * node, level - 1));
+                    continue;
+                }
+                at = Self::after(root, node, level);
+            }
+        }
+        room
+    }
+
+    /// Whether this many blocks of each order, none below the smallest, can all be taken.
+    #[inline(never)]
+    pub(crate) fn fits(&self, wanted: &[u64; 64]) -> bool {
+        let mut need = 0;
+        for order in (self.smallest()..64).rev() {
+            let count = wanted[order as usize];
+            need *= 2;
+            if count != 0 {
+                let room = self.room(order - self.smallest());
+                if count > room || need + count > room {
+                    return false;
+                }
+                need += count;
+            }
+        }
+        true
+    }
+
+    /// The first merge that can be made.
+    #[inline(never)]
+    pub(crate) fn plan_merge(&mut self) -> Option<Step> {
+        for r in 0..self.memory[COUNT] as usize {
+            let root = self.root(r);
+            let mut at = Some((1, root.level));
+            while let Some((node, level)) = at {
+                let word = self.memory[root.at + node];
+                if level > 0 && tag(word) == DIVIDED && word << 2 >> 34 != 0 {
+                    if tag(self.memory[root.at + 2 * node]) == FREE
+                        && tag(self.memory[root.at + 2 * node + 1]) == FREE
+                    {
+                        let order = level + self.smallest();
+                        let across = (node - (1 << (root.level - level))) as u64;
+                        return Some(Step::Merge(Extent {
+                            offset: root.offset + (across << order),
+                            order,
+                        }));
+                    }
+                    at = Some((2 * node, level - 1));
+                    continue;
+                }
+                at = Self::after(root, node, level);
+            }
+        }
+        None
+    }
+
     /// Makes a step. False if it does not fit the tree.
     #[inline(never)]
     pub(crate) fn commit(&mut self, step: Step) -> bool {

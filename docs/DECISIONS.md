@@ -75,6 +75,10 @@ without Lean's runtime. The cores here do the same, and keep state as well:
 - Two gates enforce this. `crates/build/core.rs` links each core by itself and
   fails on any undefined symbol or any data. `lean/CadaAudit/Compiled.lean` reads the
   form Lean turns into C, and refuses four planted functions on every run.
+- An exported function owns its arguments, so one that only reads them would have to
+  release them. `cada_tree_fits` reads two memories and changes neither. It has no
+  `@[export]`, so Lean lets it borrow both, and `crates/build/core.rs` gives the symbol that
+  Lean chose its C name. The build fails if that symbol or its type changes.
 - Lean may move a constant into a module initialiser, which a linked core never runs,
   so the core would read 0. Both gates refuse that as well.
 - The region heap is built on the block tree. Its modules import the tree's core and the

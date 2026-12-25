@@ -17,7 +17,8 @@ namespace Cada
 /-- Whether byte `x` is in `b`. -/
 def Block.holds (b : Block) (x : Nat) : Bool := decide (b.offset ≤ x) && decide (x < b.stop)
 
-private theorem countP_interval (a n : Nat) : ∀ N, a + n ≤ N →
+/-- A range of `n` bytes that ends by `N` has `n` of the bytes below `N`. -/
+theorem countP_interval (a n : Nat) : ∀ N, a + n ≤ N →
     (List.range N).countP (fun x => decide (a ≤ x) && decide (x < a + n)) = n := by
   intro N
   have low : ∀ M, (List.range M).countP (fun x => decide (a ≤ x) && decide (x < a + n)) =
@@ -31,7 +32,8 @@ private theorem countP_interval (a n : Nat) : ∀ N, a + n ≤ N →
   intro h
   rw [low]; omega
 
-private theorem countP_or {p q : Nat → Bool} : ∀ l : List Nat,
+/-- Counting two things that exclude each other. -/
+theorem countP_or {p q : Nat → Bool} : ∀ l : List Nat,
     (∀ x ∈ l, ¬ (p x = true ∧ q x = true)) →
     l.countP (fun x => p x || q x) = l.countP p + l.countP q := by
   intro l
@@ -311,6 +313,7 @@ theorem exec_unchanged (s : State) (req : Request) :
   cases req with
   | plan k => left; rcases h : plan s k with r | step <;> simp [exec, h]
   | abort step => exact Or.inl rfl
+  | planMerge => left; rcases h : nextMerge s with _ | p <;> simp [exec, h]
   | commit step =>
     unfold exec
     rcases h : commit s step with r | s'
@@ -331,6 +334,7 @@ theorem exec_invariant {s : State} (hs : s.Invariant) (req : Request) :
   cases req with
   | plan k => rcases h : plan s k with r | step <;> simpa [exec, h] using hs
   | abort step => exact ⟨hs, rfl⟩
+  | planMerge => rcases h : nextMerge s with _ | p <;> simpa [exec, h] using hs
   | commit step =>
     unfold exec
     rcases h : commit s step with r | s'
