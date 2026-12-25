@@ -14,7 +14,7 @@ links = "cada_heap_core"
 # The heap is built on the block tree, and that crate links the tree's core. There is
 # no other dependency: this crate is linked into Odo.
 [dependencies]
-cada-tree = { path = "../cada-tree", version = "0.9" }
+cada-tree = { path = "../cada-tree", version = "0.10" }
 
 [lints]
 workspace = true

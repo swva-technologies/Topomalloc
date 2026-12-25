@@ -30,7 +30,7 @@ def slotOf (w : UInt64) : Slot :=
 
 /-- The specification's state that the memory stands for. -/
 def stateOf (m : Mem) : State :=
-  ⟨.tagged, (List.range (cap m)).map fun i => slotOf (m.read (21 + i))⟩
+  ⟨.tagged (lastGen m), (List.range (cap m)).map fun i => slotOf (m.read (21 + i))⟩
 
 /-- The specification's state that a pool stands for. -/
 def Pool.state (p : Pool) : State := stateOf p.mem
@@ -65,16 +65,18 @@ theorem isFree_slotOf (w : UInt64) : (slotOf w).isFree = freeWord w := by
     · rw [ite_eq_right h1, ite_eq_right h2]
       rw [decide_eq_false (fun h => h2 h.2)]; rfl
 
-/-- Memories that agree on the capacity and the slots stand for the same state. -/
-theorem stateOf_congr {m m' : Mem} (hc : cap m' = cap m)
+/-- Memories that agree on the words fixed at start and the slots stand for the same
+state. -/
+theorem stateOf_congr {m m' : Mem} (hc : cap m' = cap m) (h3 : m'.read 3 = m.read 3)
     (hs : ∀ i < cap m, m'.read (21 + i) = m.read (21 + i)) : stateOf m' = stateOf m := by
-  unfold stateOf
-  rw [hc]
+  unfold stateOf lastGen
+  rw [hc, h3]
   congr 1
   exact List.map_congr_left fun i hi => by rw [hs i (List.mem_range.mp hi)]
 
 /-- Memories that differ in one slot stand for states that differ in that slot. -/
 theorem stateOf_set {m m' : Mem} {i : Nat} {w : UInt64} (hc : cap m' = cap m)
+    (h3 : m'.read 3 = m.read 3)
     (hs : ∀ j < cap m, m'.read (21 + j) = if j = i then w else m.read (21 + j)) :
     stateOf m' = { stateOf m with slots := (stateOf m).slots.set i (slotOf w) } := by
   have e : (stateOf m').slots = (stateOf m).slots.set i (slotOf w) := by
@@ -91,19 +93,21 @@ theorem stateOf_set {m m' : Mem} {i : Nat} {w : UInt64} (hc : cap m' = cap m)
     · by_cases e : i = j
       · subst e; simp [hj]
       · simp [hj, e]
-  rw [← e]; rfl
+  have ek : (stateOf m').kind = (stateOf m).kind := by simp only [stateOf, lastGen, h3]
+  show _ = State.mk (stateOf m).kind _
+  rw [← e, ← ek]
 
 @[simp] theorem state_status (p : Pool) (v : UInt64) : (p.status v).state = p.state := by
   have r : ∀ x, 2 ≤ x → (p.status v).mem.read x = p.mem.read x := by
     intro x hx; simp only [Pool.status, Mem.read_set,
       UInt64.reduceToNat]; rw [ite_eq_right (by omega)]
-  exact stateOf_congr (by unfold cap; rw [r 2 (by omega)]) fun i _ => r _ (by omega)
+  exact stateOf_congr (by unfold cap; rw [r 2 (by omega)]) (r 3 (by omega)) fun i _ => r _ (by omega)
 
 @[simp] theorem state_answer (p : Pool) (v : UInt64) : (p.answer v).state = p.state := by
   have r : ∀ x, 2 ≤ x → (p.answer v).mem.read x = p.mem.read x := by
     intro x hx; simp only [Pool.answer, Mem.read_set,
       UInt64.reduceToNat]; rw [ite_eq_right (by omega)]
-  exact stateOf_congr (by unfold cap; rw [r 2 (by omega)]) fun i _ => r _ (by omega)
+  exact stateOf_congr (by unfold cap; rw [r 2 (by omega)]) (r 3 (by omega)) fun i _ => r _ (by omega)
 
 theorem read_status (p : Pool) (v : UInt64) (x : Nat) :
     (p.status v).mem.read x = if x = 0 then v else p.mem.read x := by
@@ -157,10 +161,11 @@ theorem decode_handle {w i : Nat} (hi : i < 65536) : Handle.decode (w * 65536 + 
 
 /-- One slot taken by the core is the slot the specification takes. -/
 theorem take_of_issued {m m' : Mem} {i dst : Nat} (h : Issued m m' i dst)
-    (hle : cap m ≤ 65536) (hd : dst ≠ 2) :
+    (hle : cap m ≤ 65536) (hd : dst ≠ 2 ∧ dst ≠ 3) :
     Cada.Pool.take (stateOf m) = .ok (.decode (m'.read dst).toNat, stateOf m') := by
   obtain ⟨hi, hf, hlow⟩ := h.lowest
-  have hc : cap m' = cap m := by unfold cap; rw [h.frame 2 hd.symm (.inl (by omega))]
+  have hc : cap m' = cap m := by unfold cap; rw [h.frame 2 hd.1.symm (.inl (by omega))]
+  have h3 := h.frame 3 hd.2.symm (.inl (by omega))
   have hfw : (m.read (21 + i)).toNat % 2 = 0 ∧ (m.read (21 + i)).toNat < 2 ^ 49 := by
     simpa [freeWord] using hf
   have hl : (stateOf m).slots.length = cap m := by simp [stateOf]
@@ -184,7 +189,7 @@ theorem take_of_issued {m m' : Mem} {i dst : Nat} (h : Issued m m' i dst)
   unfold Cada.Pool.take
   rw [hfind]
   simp only [hslot]
-  rw [stateOf_set hc h.slots, hnew, h.handle, decode_handle (by omega)]
+  rw [stateOf_set hc h3 h.slots, hnew, h.handle, decode_handle (by omega)]
 
 /-- What `take` answers. -/
 def Pool.takeReply (p : Pool) : Reply :=
@@ -287,19 +292,19 @@ or for the batch limit if that is less. -/
 theorem takeMany_eq (p : Pool) (n : UInt64) :
     Cada.Pool.exec p.state (.takeMany (min n.toNat p.limit)) =
       ((takeMany p n).state, (takeMany p n).takeManyReply) := by
-  have hbp := p.wf.batch_pos
-  have eb : p.mem.get 3 (by have := p.wf.index.size_gt; simp; omega) = p.mem.read 3 := by simp
-  have hk : (if n < p.mem.read 3 then n else p.mem.read 3).toNat = min n.toNat p.limit := by
-    show _ = min n.toNat (p.mem.read 3).toNat
+  have hbn : ((p.mem.read 3 &&& 0xffff) + 1).toNat = p.limit := toNat_batchOf _
+  have hbp : 0 < p.limit := Nat.succ_pos _
+  generalize hB : (p.mem.read 3 &&& 0xffff) + 1 = B at hbn
+  have hk : (if n < B then n else B).toNat = min n.toNat p.limit := by
     split
-    next h => have h' : n.toNat < (p.mem.read 3).toNat := h; omega
-    next h => have h' : ¬ n.toNat < (p.mem.read 3).toNat := h; omega
-  have hk0 : (if n < p.mem.read 3 then n else p.mem.read 3) ≠ 0 ↔ 0 < min n.toNat p.limit := by
+    next h => have h' : n.toNat < B.toNat := h; omega
+    next h => have h' : ¬ n.toNat < B.toNat := h; omega
+  have hk0 : (if n < B then n else B) ≠ 0 ↔ 0 < min n.toNat p.limit := by
     rw [← hk, ne_eq, ← UInt64.toNat_inj]; simp; omega
   by_cases hr : 0 < min n.toNat p.limit ∧ p.mem.read 4 = 0
   · have e : takeMany p n = p.status 1 := by
       unfold takeMany
-      simp only [Mem.get_eq, UInt64.reduceToNat]
+      simp only [Mem.get_eq, UInt64.reduceToNat, hB]
       rw [ite_eq_left ⟨hk0.mpr hr.1, hr.2⟩]
     have hm : Cada.Pool.takeMany p.state (min n.toNat p.limit) = .error .exhausted := by
       unfold Cada.Pool.takeMany
@@ -313,12 +318,12 @@ theorem takeMany_eq (p : Pool) (n : UInt64) :
       rw [ite_eq_right (by rw [freeCount_zero_iff]; exact hr)]
     have hbase : (batchBase (p.mem.read 2)).toNat = batchAt p.mem :=
       toNat_batchBase p.wf.index.le
-    have hlim : (if n < p.mem.read 3 then n else p.mem.read 3).toNat ≤ batch p.mem := by
+    have hlim : (if n < B then n else B).toNat ≤ batch p.mem := by
       rw [hk]; exact Nat.min_le_right _ _
     have e : takeMany p n = (issueMany p (batchBase (p.mem.read 2))
-        (if n < p.mem.read 3 then n else p.mem.read 3) 0 hbase hlim).status 0 := by
+        (if n < B then n else B) 0 hbase hlim).status 0 := by
       unfold takeMany
-      simp only [Mem.get_eq, UInt64.reduceToNat]
+      simp only [Mem.get_eq, UInt64.reduceToNat, hB]
       rw [ite_eq_right (by rw [hk0]; exact hr)]
     obtain ⟨i1, i2, i3, -, i5, -⟩ := issueMany_spec p _ _ 0 hbase hlim (by simp)
     simp only [UInt64.toNat_zero, Nat.sub_zero, Nat.zero_add, Nat.add_zero, hk] at i1 i2 i3
@@ -345,14 +350,18 @@ theorem slotOf_live {w : UInt64} {g : Nat} : slotOf w = .live g ↔ w.toNat = 2 
   · intro h; rw [ite_eq_left (by omega)]; congr 1; omega
 
 /-- A held slot's next word stands for the slot the specification makes of it. -/
-theorem slotOf_next {w : UInt64} (hs : w.toNat ≤ 2 ^ 49) (hl : w.toNat % 2 = 1) :
-    slotOf (w + 1) = Cada.Pool.Kind.tagged.next (w.toNat / 2) := by
-  have e : (w + 1).toNat = w.toNat + 1 := by rw [UInt64.toNat_add]; simp; omega
-  unfold slotOf Cada.Pool.Kind.next Cada.Pool.generations
-  rw [e, ite_eq_right (by omega)]
-  by_cases h9 : w.toNat + 1 < 2 ^ 49
-  · rw [ite_eq_left h9, ite_eq_left (by omega)]; congr 1; omega
-  · rw [ite_eq_right h9, ite_eq_right (by omega)]
+theorem slotOf_next {m : Mem} {w : UInt64} (hs : w.toNat ≤ 2 * lastGen m + 1 ∨ w.toNat = 2 ^ 49)
+    (hl : w.toNat % 2 = 1) : slotOf (nextWord w (m.read 3)) =
+      (Cada.Pool.Kind.tagged (lastGen m)).next (w.toNat / 2) := by
+  have hg := lastGen_lt m
+  have e := (toNat_nextWord hs hl).2
+  unfold slotOf Cada.Pool.Kind.next
+  dsimp only
+  by_cases h9 : w.toNat / 2 < lastGen m
+  · rw [ite_eq_left h9] at e
+    rw [e, ite_eq_right (by omega), ite_eq_left (by omega), ite_eq_left h9]; congr 1; omega
+  · rw [ite_eq_right h9] at e
+    rw [e, ite_eq_right (by decide), ite_eq_right (by decide), ite_eq_right h9]
 
 theorem release_of_returned {m m' : Mem} {i : Nat} (h : Returned m m' i) (hw : Wf m)
     (hi : i < cap m) (hl : (m.read (21 + i)).toNat % 2 = 1) :
@@ -366,7 +375,7 @@ theorem release_of_returned {m m' : Mem} {i : Nat} (h : Returned m m' i) (hw : W
   unfold Cada.Pool.release
   rw [hslot]
   simp only
-  rw [stateOf_set hc h.slots, hnew]; rfl
+  rw [stateOf_set hc (h.frame 3 (.inl (by omega))) h.slots, hnew]; rfl
 
 /-- What `releaseAll` answers. -/
 def Pool.releaseAllReply (p : Pool) : Reply :=
@@ -382,11 +391,13 @@ theorem releaseAll_eq (p : Pool) : Cada.Pool.exec p.state .releaseAll =
   have ec : cap (endFrom p _ 0 hc).mem = cap p.mem := by
     unfold cap; rw [k.frame 2 (.inl (by omega))]
   have h : (endFrom p _ 0 hc).state = Cada.Pool.releaseAll p.state := by
-    simp only [Pool.state, stateOf, Cada.Pool.releaseAll, List.map_map, ec]
+    have eg : lastGen (endFrom p _ 0 hc).mem = lastGen p.mem := by
+      unfold lastGen; rw [k.frame 3 (.inl (by omega))]
+    simp only [Pool.state, stateOf, Cada.Pool.releaseAll, List.map_map, ec, eg]
     congr 1
     refine List.map_congr_left fun i hi => ?_
     have hi := List.mem_range.mp hi
-    show _ = (slotOf (p.mem.read (21 + i))).ended .tagged
+    show _ = (slotOf (p.mem.read (21 + i))).ended (.tagged (lastGen p.mem))
     rw [k.slots i hi]
     by_cases o : (p.mem.read (21 + i)).toNat % 2 = 1
     · rw [ite_eq_left ⟨by simp, o⟩, slotOf_next (p.wf.slot i hi) o,
@@ -422,7 +433,7 @@ theorem resolve_spec_eq (p : Pool) (h : UInt64) : Cada.Pool.resolve p.state (.de
     if h.toNat % 65536 < cap p.mem ∧ p.mem.read (21 + h.toNat % 65536) = heldWord h
     then .ok (h.toNat % 65536) else .error .stale := by
   unfold Cada.Pool.resolve
-  rw [show p.state.kind = .tagged from rfl]
+  rw [show p.state.kind = .tagged (lastGen p.mem) from rfl]
   simp only
   by_cases c : h.toNat % 65536 < cap p.mem ∧ p.mem.read (21 + h.toNat % 65536) = heldWord h
   · rw [ite_eq_left ((current_iff p h).mpr c), ite_eq_left c]; rfl
@@ -506,23 +517,28 @@ theorem poolWords_valid (c b : UInt64) :
   rw [poolWords_ne_zero]; omega
 
 /-- A started pool is the specification's, whatever the memory held. -/
-theorem start_eq (c b : UInt64) (s : Storage c b) :
-    Cada.Pool.start .tagged c.toNat = .ok (start c b s).state ∧ (start c b s).limit = b.toNat := by
+theorem start_eq (c b f l : UInt64) (s : Storage c b f l) :
+    Cada.Pool.start (.tagged l.toNat) c.toNat f.toNat = .ok (start c b f l s).state ∧
+      (start c b f l s).limit = b.toNat := by
   obtain ⟨h1, h2, h3⟩ := poolWords_ne_zero.mp s.valid
   have st := startMem_spec s
   refine ⟨?_, st.batch⟩
   unfold Cada.Pool.start
-  rw [ite_eq_left ⟨by omega, h1⟩]
+  rw [ite_eq_left ⟨⟨by omega, h1⟩, s.range⟩]
   congr 1
-  show _ = stateOf (startMem c b s)
+  show _ = stateOf (startMem c b f l s)
   unfold stateOf
-  rw [st.cap]
+  rw [st.cap, st.last]
   congr 1
   symm
   rw [List.eq_replicate_iff]
   refine ⟨by simp, fun x hx => ?_⟩
   obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hx
-  rw [st.slots i (List.mem_range.mp hi)]; rfl
+  have := st.slots i (List.mem_range.mp hi)
+  have hr := s.range
+  unfold slotOf
+  rw [this, ite_eq_right (by omega), ite_eq_left (by omega)]
+  congr 1; omega
 
 /-- One call of the compiled interface, with the arguments it takes. -/
 inductive Call where
@@ -629,7 +645,8 @@ theorem limit_run (p : Pool) (c : Call) : (c.run p).limit = p.limit := by
     show (releaseAll p).limit = _
     unfold releaseAll
     rw [limit_status]
-    exact congrArg UInt64.toNat ((endFrom_spec p _ 0 _).frame 3 (.inl (by omega)))
+    exact congrArg (fun w : UInt64 => w.toNat % 65536 + 1)
+      ((endFrom_spec p _ 0 _).frame 3 (.inl (by omega)))
 
 /-- **The refinement.** After any sequence of calls, the memory stands for the
 state the specification reaches by the same requests. -/
@@ -649,7 +666,7 @@ theorem released_handle_stale (p : Pool) (h : UInt64) (hh : p.state.Holds (.deco
     (resolve (cs.foldl Call.run (releaseHandle p h)) h).resolveReply = .refused .stale := by
   have hr : Cada.Pool.resolve p.state (.decode h.toNat) = .ok (Handle.decode h.toNat).index := by
     unfold Cada.Pool.resolve
-    rw [show p.state.kind = .tagged from rfl]
+    rw [show p.state.kind = .tagged (lastGen p.mem) from rfl]
     exact ite_eq_left hh
   obtain ⟨s', hs⟩ := (Cada.Pool.release_accepts_iff p.state _).mpr ⟨_, hh⟩
   have h1 := releaseHandle_eq p h
@@ -674,6 +691,17 @@ theorem releaseAll_handle_stale (p : Pool) {h : UInt64} {s : State}
   have h3 := resolve_eq (after.foldl Call.run (releaseAll q)) h
   rw [run_eq, ← h2.1, show q.state = _ from run_eq before (take p), ← h1.1] at h3
   simp only [Cada.Pool.exec, (Cada.Pool.releaseAll_refuses rfl e _ _).1, Prod.mk.injEq] at h3
+  exact h3.2.symm
+
+/-- And a pool started with a range of generations refuses for ever every handle outside
+it, so every handle of a pool that had this memory, or its slots, with another range. -/
+theorem out_of_range_stale (c b f l : UInt64) (s : Storage c b f l) {h : UInt64}
+    (hh : h.toNat / 65536 < f.toNat ∨ l.toNat < h.toNat / 65536) (cs : List Call) :
+    (resolve (cs.foldl Call.run (start c b f l s)) h).resolveReply = .refused .stale := by
+  have h3 := resolve_eq (cs.foldl Call.run (start c b f l s)) h
+  rw [run_eq] at h3
+  simp only [Cada.Pool.exec, (Cada.Pool.out_of_range_refused (start_eq c b f l s).1 _
+    (x := .decode h.toNat) hh).1, Prod.mk.injEq] at h3
   exact h3.2.symm
 
 end

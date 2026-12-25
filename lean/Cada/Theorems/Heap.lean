@@ -217,7 +217,7 @@ theorem fresh_pool {cfg : Config} (hv : cfg.Valid) {c : Nat} (hc : c < classCoun
       (Slab.fresh cfg c b).pool.liveCount = 0 := by
   obtain ⟨-, h1, h2⟩ := hv.2 c hc
   have hs : Pool.start .plain (cfg.slots c) = .ok (Slab.fresh cfg c b).pool := by
-    simp [Pool.start, h1, h2, Slab.fresh]
+    simp [Pool.start, h1, h2, Slab.fresh, Pool.Kind.last, Pool.generations]
   obtain ⟨g1, -, g3, g4⟩ := Pool.start_spec hs
   have := Pool.counts_conserved (Slab.fresh cfg c b).pool
   exact ⟨g1, g4, by omega⟩

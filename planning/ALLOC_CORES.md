@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Proved allocator cores for Odo
 
-**Status (2026-12-25, v0.9.0):** specifications written and every statement below
+**Status (2026-12-25, v0.10.0):** specifications written and every statement below
 proved. All three cores run: each is proved to match its specification and linked into
-Rust. Odo can pin them. Five calls beyond the first brief are done too, for what
-Odo's plan needs. The Linux allocator that this repository used to hold
+Rust. Odo can pin them. Five calls and a
+choice of generations beyond the first brief are done too, for what Odo's plan needs. The Linux allocator that this repository used to hold
 was retired in 0.5.0 (decision D9).
 
 ## Purpose
@@ -114,6 +114,7 @@ supplies before the first step. A caller that instead sets supplies aside for
 | Free plus live plus retired equals capacity | `counts_conserved` |
 | A stale handle is always refused | `stale_refused` |
 | Emptying a pool ends every handle issued before, for ever (not in the brief) | `releaseAll_refuses`, `releaseAll_spec` |
+| A pool issues only generations of the range it started with and refuses all others, so it refuses the handles of an earlier life whose range was another (not in the brief) | `held_in_range`, `out_of_range_refused`, `earlier_life_refused` |
 | `take` refuses only when no slot is free | `take_refuses_iff`, `takeMany_refuses_iff` |
 | A slot retires rather than wrap its generation | `no_retirement_before`, `plain_never_retires` |
 | A handle is 64 bits: 16 of index, 48 of generation | `encode_lt`, `decode_encode` |
@@ -129,6 +130,7 @@ proofs are in `lean/Cada/Refinement/Pool.lean`.
 | So does any sequence of calls | `run_eq` |
 | Starting works over any large enough memory, for exactly the possible shapes | `start_eq`, `poolWords_valid`, `toNat_poolWords` |
 | A handle given back is refused for ever, also when everything is given back at once | `released_handle_stale`, `releaseAll_handle_stale` |
+| So is each handle with a generation outside the pool's range | `out_of_range_stale` |
 | No access leaves the pool's memory | by type: `Mem.get` and `Mem.set` take the proof |
 | The words always hold a well-formed pool | by type: `Pool.wf` |
 
@@ -141,18 +143,18 @@ is in word 0 (0 done, 1 exhausted, 2 stale) and its answer in word 1.
 | Function | Answer |
 |----------|--------|
 | `cada_pool_words(capacity, batch)` | returns the words of memory needed, or 0 if there is no such pool |
-| `cada_pool_start(capacity, batch, memory)` | |
+| `cada_pool_start(capacity, batch, first, last, memory)` | `first` and `last` are the range of generations: `first <= last < 2^48` |
 | `cada_pool_take(pool)` | the handle |
 | `cada_pool_take_many(pool, most)` | how many; their handles are in the last `batch` words |
 | `cada_pool_resolve(pool, handle)` | the slot's index |
 | `cada_pool_release_handle(pool, handle)` | |
 | `cada_pool_release_all(pool)` | never refused |
 
-**Rust.** `cada_pool::Pool<'a, T>`: `words`, `start`, `take`, `take_many`, `release`,
-`resolve`, `release_handle`, `release_all`. `T` names the pool, so another pool's slot does not fit.
+**Rust.** `cada_pool::Pool<'a, T>`: `words`, `start`, `start_in` (with a range of
+`Generations`), `take`, `take_many`, `release`, `resolve`, `release_handle`, `release_all`. `T` names the pool, so another pool's slot does not fit.
 
 **Bookkeeping.** `8 * (21 + capacity + ceil(capacity / 64) + batch)` bytes, all in the
-caller's memory. The compiled core is 2,296 bytes of code and no data.
+caller's memory. The compiled core is 2,340 bytes of code and no data.
 
 | Slots | Batch | Bytes |
 |------:|------:|------:|
@@ -174,10 +176,10 @@ Rust. These are instruction counts, not times; nothing has run on the board.
 |------|-------------------:|----------------:|
 | `take` | 52.1 | 42.0 |
 | `resolve` | 16.0 | 18.0 |
-| `release` | 31.1 | 34.1 |
+| `release` | 36.1 | 52.1 |
 | `release`, refused as stale | 17.0 | 21.0 |
-| `take_many`, 32 slots | 1,755.1 | 1,816.1 |
-| `release_all`, for each slot of the pool | 16.6 | 17.8 |
+| `take_many`, 32 slots | 1,755.1 | 1,816.3 |
+| `release_all`, for each slot of the pool | 21.1 | 38.3 |
 
 The `release_all` row is one call divided by 8,192 slots, of which 7,296 were held.
 
@@ -191,12 +193,12 @@ call costs over 16 instructions more than the Rust version, the budget Odo's pil
 - Lean's compiler, the C compiler, the Rust compiler and the linker.
 - `Mem.get` and `Mem.set`: one C load and one C store.
 - The Rust face's `unsafe` calls: that the memory is the pool's alone and is as long as
-  `cada_pool_words` said. A C assertion checks each function's type.
+  `cada_pool_words` said, and that the range of generations is one. A C assertion checks each function's type.
 
 The processor's trailing-zero count is **not** trusted. The proofs take it to be any
 number at all, and the core falls back to its own search if it is wrong.
 
-As a test of what is trusted, 2,492 calls answered by the executable specification are
+As a test of what is trusted, 3,632 calls answered by the executable specification are
 replayed against the linked core on the host and on the emulated target.
 
 ### The block tree that runs
@@ -427,15 +429,18 @@ they hold, which the brief did not spell out.
 4. **A bad free means an offset that is not live.** If an old offset has been
    handed out again it is live again, and freeing it by the old name succeeds.
    `free` takes no generation, so no allocator with this interface can tell.
-5. **A tagged slot retires after 2^48 releases.** A theorem that a tagged pool is
+5. **A tagged slot retires after 2^48 releases,** or as many as its pool's range of
+   generations has. A theorem that a tagged pool is
    never exhausted needs a bound on releases; `no_retirement_before` takes one.
    The heap's slabs are plain pools and never retire, so budgets do not erode. The
    running pool is tagged only. The running heap keeps its slabs' slots itself, as one bit
    each.
-6. **Handles must not outlive their pool.** A pool started again over the same
-   memory counts from generation 0. To empty a pool whose handles may still arrive, call
-   `release_all` instead: the generations go on. That needs the pool's memory intact, so a
-   process that lost it must not accept handles it issued before.
+6. **Handles outlive their pool only if the next one is told.** A pool started again
+   counts from generation 0 unless it is given a range. To empty a pool whose handles may
+   still arrive, call `release_all`: the generations go on. A process that lost the pool's
+   memory starts one with a range that no earlier life used. The caller must see to that,
+   for example with a count of lives kept by whoever restarts it: 2^16 lives leave 2^32
+   generations to each.
 7. **`take_many(k)` may return fewer than `k`.** It returns what is free up to `k`
    and refuses only when nothing is. This was a choice; all-or-nothing is a small
    change. One call also takes no more than the batch limit fixed at start.
@@ -445,7 +450,6 @@ they hold, which the brief did not spell out.
    `max(maxOrder - k, 2^(k - minOrder) - 1) + 1`. Rebuilding 1 GiB from 2 MiB
    blocks can take 511 merges. If the kernel refuses part way, the splits and
    merges it accepted remain, and no live block has changed.
-
 10. **`splits` is a count of divided blocks, not of kernel objects.** What each costs in
     objects and slots is the caller's to say, and so is when a merge gives them back.
 
@@ -463,6 +467,7 @@ they hold, which the brief did not spell out.
 | 8 | Block tree: say before any kernel call whether a list of blocks fits | done | MM2.2, MM6.3 |
 | 9 | Block tree: name merges to make in idle time | done | MM2.4, MM6.4 |
 | 10 | Block tree: say how many blocks a list divides, and how many are divided | done | the kernel objects a grant uses |
+| 11 | Pool: start with a chosen range of generations | done | MM4.1 |
 
 A call that hands out a block at an address the caller picks is not needed. `commit`
 already accepts any split and take that fits the tree, and a range that must go to one

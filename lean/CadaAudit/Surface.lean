@@ -314,7 +314,7 @@ open Cada.Pool
 variable {s s' : State}
 
 -- The invariant holds at start and survives every call.
-example {kind : Kind} {n : Nat} (h : start kind n = .ok s) :
+example {kind : Kind} {n f : Nat} (h : start kind n f = .ok s) :
     s.Invariant ∧ s.kind = kind ∧ s.capacity = n ∧ s.freeCount = n := start_spec h
 example (hs : s.Invariant) (req : Request) : (exec s req).1.Invariant := (exec_step s req).2 hs
 
@@ -346,11 +346,11 @@ example (i : Nat) : (∃ s', release s i = .ok s') ↔ s.Live i := release_accep
 
 -- Once its slot is given back, a handle is refused for ever, whatever calls
 -- follow, and the pool never issues it again.
-example {h : Handle} (hk : s.kind = .tagged) (hh : s.Holds h) (e : release s h.index = .ok s')
+example {h : Handle} {l : Nat} (hk : s.kind = .tagged l) (hh : s.Holds h) (e : release s h.index = .ok s')
     (reqs : List Request) :
     resolve (run s' reqs) h = .error .stale ∧ releaseHandle (run s' reqs) h = .error .stale :=
   stale_refused hk hh e reqs
-example {s₁ s₂ : State} {h h' : Handle} (hk : s.kind = .tagged) (e : take s = .ok (h, s₁))
+example {s₁ s₂ : State} {h h' : Handle} {l : Nat} (hk : s.kind = .tagged l) (e : take s = .ok (h, s₁))
     (reqs : List Request) (e' : take (run s₁ reqs) = .ok (h', s₂)) : h ≠ h' :=
   handles_never_repeat hk e reqs e'
 
@@ -360,15 +360,38 @@ example : (releaseAll s).kind = s.kind ∧ (releaseAll s).capacity = s.capacity 
     (releaseAll s).liveCount = 0 ∧
     (releaseAll s).freeCount + (releaseAll s).retiredCount = s.capacity ∧
     ∀ i, ¬ s.Live i → (releaseAll s).slots[i]? = s.slots[i]? := releaseAll_spec s
-example {s₁ : State} {h : Handle} (hk : s.kind = .tagged) (e : take s = .ok (h, s₁))
+example {s₁ : State} {h : Handle} {l : Nat} (hk : s.kind = .tagged l) (e : take s = .ok (h, s₁))
     (before after : List Request) :
     resolve (run (releaseAll (run s₁ before)) after) h = .error .stale ∧
       releaseHandle (run (releaseAll (run s₁ before)) after) h = .error .stale :=
   releaseAll_refuses hk e before after
 
--- A slot is out of service only after 2^48 releases, and never in a plain pool.
-example {kind : Kind} {n : Nat} (h : start kind n = .ok s) (reqs : List Request)
-    (hr : releases s reqs < 2 ^ 48) : (run s reqs).retiredCount = 0 := no_retirement_before h reqs hr
+-- A pool starts with a range of generations, `f` to `l`. Whatever calls are made, a slot is
+-- held only under one of these, and a handle with any other is refused.
+example {l n f : Nat} (h : start (.tagged l) n f = .ok s) (reqs : List Request) {x : Handle}
+    (hx : (run s reqs).Holds x) : f ≤ x.generation ∧ x.generation ≤ l := held_in_range h reqs hx
+example {l n f : Nat} (h : start (.tagged l) n f = .ok s) (reqs : List Request) {x : Handle}
+    (hx : x.generation < f ∨ l < x.generation) :
+    resolve (run s reqs) x = .error .stale ∧ releaseHandle (run s reqs) x = .error .stale :=
+  out_of_range_refused h reqs hx
+
+-- So two pools with ranges that do not meet refuse each other's handles, whatever is done
+-- with either. A pool that starts again after losing its memory needs only a new range.
+example {l l' n n' f f' : Nat} {s₁ : State} {x : Handle}
+    (h : start (.tagged l) n f = .ok s) (h' : start (.tagged l') n' f' = .ok s')
+    (hl : l < f' ∨ l' < f) (reqs : List Request) (e : take (run s reqs) = .ok (x, s₁))
+    (reqs' : List Request) :
+    resolve (run s' reqs') x = .error .stale ∧ releaseHandle (run s' reqs') x = .error .stale :=
+  earlier_life_refused h h' hl reqs e reqs'
+
+-- A slot is out of service only after as many releases as there are generations in the
+-- range, 2^48 for the whole range, and never in a plain pool.
+example {l n f : Nat} (h : start (.tagged l) n f = .ok s) (reqs : List Request)
+    (hr : releases s reqs < l + 1 - f) : (run s reqs).retiredCount = 0 :=
+  no_retirement_before h reqs hr
+example {n : Nat} (h : start (.tagged (2 ^ 48 - 1)) n = .ok s) (reqs : List Request)
+    (hr : releases s reqs < 2 ^ 48) : (run s reqs).retiredCount = 0 :=
+  no_retirement_before h reqs hr
 example (hs : s.Invariant) (hk : s.kind = .plain) : s.retiredCount = 0 := plain_never_retires hs hk
 
 -- A handle is one 64-bit word.
@@ -397,9 +420,9 @@ example (c b : UInt64) :
   poolWords_valid c b
 example (c b : UInt64) (h : poolWords c b ≠ 0) :
     (poolWords c b).toNat = 21 + c.toNat + (c.toNat + 63) / 64 + b.toNat := toNat_poolWords h
-example (c b : UInt64) (s : Storage c b) :
-    Pool.start .tagged c.toNat = .ok (start c b s).state ∧ (start c b s).limit = b.toNat :=
-  start_eq c b s
+example (c b f l : UInt64) (s : Storage c b f l) :
+    Pool.start (.tagged l.toNat) c.toNat f.toNat = .ok (start c b f l s).state ∧
+      (start c b f l s).limit = b.toNat := start_eq c b f l s
 
 -- Each compiled call changes the state as the specification does, and answers
 -- what it answers, on every argument.
@@ -428,6 +451,12 @@ example {h : UInt64} {s : Pool.State} (e : Pool.take p.state = .ok (.decode h.to
     let q := before.foldl Call.run (take p)
     (resolve (after.foldl Call.run (releaseAll q)) h).resolveReply = .refused .stale :=
   releaseAll_handle_stale p e before after
+
+-- And a pool refuses for ever each handle with a generation outside its range.
+example (c b f l : UInt64) (s : Storage c b f l) {h : UInt64}
+    (hh : h.toNat / 65536 < f.toNat ∨ l.toNat < h.toNat / 65536) (cs : List Call) :
+    (resolve (cs.foldl Call.run (start c b f l s)) h).resolveReply = .refused .stale :=
+  out_of_range_stale c b f l s hh cs
 
 end PoolCore
 

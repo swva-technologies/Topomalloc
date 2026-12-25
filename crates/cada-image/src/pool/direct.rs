@@ -8,6 +8,9 @@ const TOP: usize = 4;
 const MIDDLE: usize = 5;
 const SLOTS: usize = 21;
 
+/// The word that holds the last generation above 16 bits.
+const LIMITS: usize = 3;
+
 /// The word of a retired slot.
 const RETIRED: u64 = 1 << 49;
 
@@ -29,15 +32,22 @@ const fn lowest(word: u64) -> usize {
 }
 
 impl<'a> Direct<'a> {
-    /// Starts a pool with every slot free.
-    pub(crate) fn start(memory: &'a mut [u64], capacity: usize, batch: usize) -> Self {
+    /// Starts a pool with every slot free and the generations from `first` to `last`.
+    pub(crate) fn start(
+        memory: &'a mut [u64],
+        capacity: usize,
+        batch: usize,
+        (first, last): (u64, u64),
+    ) -> Self {
         memory.fill(0);
+        memory[LIMITS] = last << 16;
         let mut pool = Self {
             memory,
             capacity,
             batch,
         };
         for i in 0..capacity {
+            pool.memory[SLOTS + i] = first * 2;
             pool.raise(i);
         }
         pool
@@ -145,9 +155,10 @@ impl<'a> Direct<'a> {
     /// Gives back slot `i`, which is held.
     #[inline]
     fn give_back(&mut self, i: usize) {
-        let word = self.memory[SLOTS + i] + 1;
-        self.memory[SLOTS + i] = word;
-        if word != RETIRED {
+        let word = self.memory[SLOTS + i];
+        let last = word == (self.memory[LIMITS] >> 16) * 2 + 1;
+        self.memory[SLOTS + i] = if last { RETIRED } else { word + 1 };
+        if !last {
             self.raise(i);
         }
     }

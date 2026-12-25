@@ -48,14 +48,17 @@ theorem toNat_poolWords {c b : UInt64} (h : poolWords c b ≠ 0) :
     UInt64.toNat_add, toNat_batchBase h1]
   omega
 
-/-- Memory that holds a pool of `c` slots with batch limit `b`. -/
-structure Storage (c b : UInt64) where
+/-- Memory that holds a pool of `c` slots with batch limit `b`, and a range of
+generations for it. -/
+structure Storage (c b f l : UInt64) where
   /-- The memory, whatever it contains. -/
   mem : Mem
   /-- Such a pool can be. -/
   valid : poolWords c b ≠ 0
   /-- It fits. -/
   room : (poolWords c b).toNat ≤ mem.size
+  /-- There is a generation from `f` to `l`, and each has 48 bits. -/
+  range : f.toNat ≤ l.toNat ∧ l.toNat < 2 ^ 48
 
 /-- Writes a bitmap whose first `n` bits are set to words `base + k` up to
 `base + count`. -/
@@ -97,8 +100,55 @@ theorem fill_spec (m : Mem) (base count n k : UInt64) (hb : base.toNat + count.t
     rw [fill, dite_eq_right h]
     exact ⟨rfl, fun x => by rw [ite_eq_right (by omega)]⟩
 
+/-- Word 3 of a pool with batch limit `b` and last generation `l`. -/
+@[inline] def limits (b l : UInt64) : UInt64 := (l <<< 16) + (b - 1)
+
+theorem toNat_limits {b l : UInt64} (hb : 0 < b.toNat ∧ b.toNat ≤ 65536)
+    (hl : l.toNat < 2 ^ 48) : (limits b l).toNat = l.toNat * 65536 + (b.toNat - 1) := by
+  have e1 : (l <<< 16).toNat = l.toNat * 65536 := by simp [Nat.shiftLeft_eq]; omega
+  have e2 : (b - 1).toNat = b.toNat - 1 := UInt64.toNat_sub_of_le _ _ (by
+    rw [UInt64.le_iff_toNat_le]; exact hb.1)
+  unfold limits
+  rw [UInt64.toNat_add, e1, e2]; omega
+
+/-- Writes `v` to words `base + k` up to `base + count`. -/
+def fillWith (m : Mem) (base count v k : UInt64) (hb : base.toNat + count.toNat ≤ m.size)
+    (hw : base.toNat + count.toNat < 2 ^ 64) : Mem :=
+  if h : k < count then
+    have hk : k.toNat < count.toNat := h
+    fillWith (m.set (base + k) v (by rw [UInt64.toNat_add]; omega)) base count v (k + 1)
+      (by rw [Mem.size_set]; exact hb) hw
+  else m
+termination_by count.toNat - k.toNat
+decreasing_by
+  have := count.toNat_lt
+  rw [UInt64.toNat_add]; simp; omega
+
+theorem fillWith_spec (m : Mem) (base count v k : UInt64) (hb : base.toNat + count.toNat ≤ m.size)
+    (hw : base.toNat + count.toNat < 2 ^ 64) :
+    (fillWith m base count v k hb hw).size = m.size ∧
+    ∀ x, (fillWith m base count v k hb hw).read x =
+      if base.toNat + k.toNat ≤ x ∧ x < base.toNat + count.toNat then v else m.read x := by
+  induction m, k, hb using fillWith.induct (base := base) (count := count) (v := v) (hw := hw) with
+  | case1 m k hb h hk ih =>
+    have e : (k + 1).toNat = k.toNat + 1 := by
+      have := count.toNat_lt; rw [UInt64.toNat_add]; simp; omega
+    have ea : (base + k).toNat = base.toNat + k.toNat := by rw [UInt64.toNat_add]; omega
+    rw [fillWith, dite_eq_left h]
+    refine ⟨by rw [ih.1, Mem.size_set], fun x => ?_⟩
+    rw [ih.2 x, e, Mem.read_set, ea]
+    by_cases h1 : x = base.toNat + k.toNat
+    · rw [ite_eq_right (by omega), ite_eq_left h1, ite_eq_left (by omega)]
+    · by_cases h2 : base.toNat + (k.toNat + 1) ≤ x ∧ x < base.toNat + count.toNat
+      · rw [ite_eq_left h2, ite_eq_left (by omega)]
+      · rw [ite_eq_right h2, ite_eq_right h1, ite_eq_right (by omega)]
+  | case2 m k hb h =>
+    have hk : ¬ k.toNat < count.toNat := h
+    rw [fillWith, dite_eq_right h]
+    exact ⟨rfl, fun x => by rw [ite_eq_right (by omega)]⟩
+
 /-- Writes the words of a pool with every slot free. -/
-def startMem (c b : UInt64) (s : Storage c b) : Mem :=
+def startMem (c b f l : UInt64) (s : Storage c b f l) : Mem :=
   have hv := poolWords_ne_zero.mp s.valid
   have hr := s.room
   have hw := toNat_poolWords s.valid
@@ -112,28 +162,30 @@ def startMem (c b : UInt64) (s : Storage c b) : Mem :=
   let m0 := s.mem.set 0 0 (by simp; omega)
   let m1 := m0.set 1 0 (by simp [m0]; omega)
   let m2 := m1.set 2 c (by simp [m1, m0]; omega)
-  let m3 := m2.set 3 b (by simp [m2, m1, m0]; omega)
+  let m3 := m2.set 3 (limits b l) (by simp [m2, m1, m0]; omega)
   have e3 : m3.size = s.mem.size := by simp [m3, m2, m1, m0]
   let m4 := m3.set 4 (ones ((leaves + 63) >>> (6 : UInt64)) 0) (by rw [e3]; simp; omega)
   have e4 : m4.size = s.mem.size := by simp only [m4, Mem.size_set, e3]
   have h5 : (5 : UInt64).toNat + (16 : UInt64).toNat ≤ m4.size := by rw [e4]; simp; omega
   let m5 := fill m4 5 16 leaves 0 h5 (by simp)
   have e5 : m5.size = s.mem.size := by simp only [m5, (fill_spec _ _ _ _ _ _ _).1, e4]
-  let m6 := fill m5 21 c 0 0 (by rw [e5]; simp; omega) (by simp; omega)
-  have e6 : m6.size = s.mem.size := by simp only [m6, (fill_spec _ _ _ _ _ _ _).1, e5]
+  let m6 := fillWith m5 21 c (f <<< 1) 0 (by rw [e5]; simp; omega) (by simp; omega)
+  have e6 : m6.size = s.mem.size := by simp only [m6, (fillWith_spec _ _ _ _ _ _ _).1, e5]
   fill m6 (21 + c) leaves c 0 (by rw [e6]; simp only [leaves, hl, hc]; omega)
     (by simp only [leaves, hl, hc]; unfold wordsFor; omega)
 
 /-- What `startMem` writes. -/
-structure Started (c b : UInt64) (s : Storage c b) (m : Mem) : Prop where
+structure Started (c b f l : UInt64) (m : Mem) : Prop where
   /-- It is a pool. -/
   wf : Wf m
   /-- Of `c` slots. -/
   cap : cap m = c.toNat
   /-- With batch limit `b`. -/
   batch : batch m = b.toNat
-  /-- Every slot's word is 0: free, and its next holder is the first. -/
-  slots : ∀ i < c.toNat, m.read (21 + i) = 0
+  /-- With last generation `l`. -/
+  last : lastGen m = l.toNat
+  /-- Every slot is free, and its next holder gets generation `f`. -/
+  slots : ∀ i < c.toNat, (m.read (21 + i)).toNat = 2 * f.toNat
   /-- The status is 0. -/
   status : m.read 0 = 0
 
@@ -148,10 +200,8 @@ theorem ones_ne_zero {n k : UInt64} (hk : k.toNat ≤ 65536) :
   · intro h
     exact ⟨0, by omega, by rw [bit_ones hk (by omega)]; simpa using h⟩
 
-theorem ones_zero {k : UInt64} (hk : k.toNat ≤ 65536) : ones 0 k = 0 :=
-  Decidable.byContradiction fun h => by simpa using (ones_ne_zero hk).mp h
-
-theorem startMem_spec {c b : UInt64} (s : Storage c b) : Started c b s (startMem c b s) := by
+theorem startMem_spec {c b f l : UInt64} (s : Storage c b f l) :
+    Started c b f l (startMem c b f l s) := by
   obtain ⟨v1, v2, v3⟩ := poolWords_ne_zero.mp s.valid
   have hr := s.room
   have hw := toNat_poolWords s.valid
@@ -168,53 +218,58 @@ theorem startMem_spec {c b : UInt64} (s : Storage c b) : Started c b s (startMem
   have hc : (21 + c).toNat = 21 + c.toNat := by rw [toNat_addr (by simp) v1]; rfl
   have ofN : ∀ y ≤ 65536, (UInt64.ofNat y).toNat = y := by intro y hy; simp; omega
   -- every word of the result
-  have r : ∀ x, (startMem c b s).read x =
+  have r : ∀ x, (startMem c b f l s).read x =
       if 21 + c.toNat ≤ x ∧ x < 21 + c.toNat + wordsFor c.toNat then
         ones c (UInt64.ofNat (x - (21 + c.toNat)))
-      else if 21 ≤ x ∧ x < 21 + c.toNat then ones 0 (UInt64.ofNat (x - 21))
+      else if 21 ≤ x ∧ x < 21 + c.toNat then f <<< 1
       else if 5 ≤ x ∧ x < 21 then ones ((c + 63) >>> (6 : UInt64)) (UInt64.ofNat (x - 5))
       else if x = 4 then ones ((((c + 63) >>> (6 : UInt64)) + 63) >>> (6 : UInt64)) 0
-      else if x = 3 then b else if x = 2 then c else if x = 1 then 0 else if x = 0 then 0
+      else if x = 3 then limits b l else if x = 2 then c else if x = 1 then 0 else if x = 0 then 0
       else s.mem.read x := by
     intro x
-    simp only [startMem, (fill_spec _ _ _ _ _ _ _).2, Mem.read_set, hc, hl, UInt64.reduceToNat,
+    simp only [startMem, (fill_spec _ _ _ _ _ _ _).2, (fillWith_spec _ _ _ _ _ _ _).2, Mem.read_set, hc, hl, UInt64.reduceToNat,
       Nat.add_zero, Nat.reduceAdd]
-  have es : (startMem c b s).size = s.mem.size := by
-    simp only [startMem, (fill_spec _ _ _ _ _ _ _).1, Mem.size_set]
-  have r2 : (startMem c b s).read 2 = c := by
+  have es : (startMem c b f l s).size = s.mem.size := by
+    simp only [startMem, (fill_spec _ _ _ _ _ _ _).1, (fillWith_spec _ _ _ _ _ _ _).1, Mem.size_set]
+  have r2 : (startMem c b f l s).read 2 = c := by
     rw [r]; simp only [show ¬ (21 + c.toNat ≤ 2 ∧ 2 < 21 + c.toNat + wordsFor c.toNat) by omega,
       show ¬ (21 ≤ 2 ∧ 2 < 21 + c.toNat) by omega]; simp
-  have r3 : (startMem c b s).read 3 = b := by
+  have r3 : (startMem c b f l s).read 3 = limits b l := by
     rw [r]; simp only [show ¬ (21 + c.toNat ≤ 3 ∧ 3 < 21 + c.toNat + wordsFor c.toNat) by omega,
       show ¬ (21 ≤ 3 ∧ 3 < 21 + c.toNat) by omega]; simp
-  have r4 : (startMem c b s).read 4 =
+  have r4 : (startMem c b f l s).read 4 =
       ones ((((c + 63) >>> (6 : UInt64)) + 63) >>> (6 : UInt64)) 0 := by
     rw [r]; simp only [show ¬ (21 + c.toNat ≤ 4 ∧ 4 < 21 + c.toNat + wordsFor c.toNat) by omega,
       show ¬ (21 ≤ 4 ∧ 4 < 21 + c.toNat) by omega]; simp
-  have r0 : (startMem c b s).read 0 = 0 := by
+  have r0 : (startMem c b f l s).read 0 = 0 := by
     rw [r]; simp only [show ¬ (21 + c.toNat ≤ 0 ∧ 0 < 21 + c.toNat + wordsFor c.toNat) by omega,
       show ¬ (21 ≤ 0 ∧ 0 < 21 + c.toNat) by omega]; simp
-  have rm : ∀ k < 16, (startMem c b s).read (5 + k) =
+  have rm : ∀ k < 16, (startMem c b f l s).read (5 + k) =
       ones ((c + 63) >>> (6 : UInt64)) (UInt64.ofNat k) := by
     intro k hk
     rw [r, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_left (by omega),
       Nat.add_sub_cancel_left]
-  have rl : ∀ j < wordsFor c.toNat, (startMem c b s).read (21 + c.toNat + j) =
+  have rl : ∀ j < wordsFor c.toNat, (startMem c b f l s).read (21 + c.toNat + j) =
       ones c (UInt64.ofNat j) := by
     intro j hj; rw [r, ite_eq_left (by omega), Nat.add_sub_cancel_left]
-  have rs : ∀ i < c.toNat, (startMem c b s).read (21 + i) = 0 := by
+  have rs : ∀ i < c.toNat, (startMem c b f l s).read (21 + i) = f <<< 1 := by
     intro i hi
     rw [r, ite_eq_right (by omega), ite_eq_left (by omega)]
-    exact ones_zero (by rw [ofN _ (by omega)]; omega)
-  have ec : cap (startMem c b s) = c.toNat := by unfold cap; rw [r2]
-  have eb : batch (startMem c b s) = b.toNat := by unfold batch; rw [r3]
-  refine ⟨⟨?_, by omega, by omega, ?_, ?_⟩, ec, eb, rs, r0⟩
+  have ec : cap (startMem c b f l s) = c.toNat := by unfold cap; rw [r2]
+  have eb : batch (startMem c b f l s) = b.toNat := by
+    unfold batch; rw [r3, toNat_limits ⟨v3, by omega⟩ s.range.2]; omega
+  have eg : lastGen (startMem c b f l s) = l.toNat := by
+    unfold lastGen; rw [r3, toNat_limits ⟨v3, by omega⟩ s.range.2]; omega
+  have ef : (f <<< 1).toNat = 2 * f.toNat := by
+    have := s.range; simp [Nat.shiftLeft_eq]; omega
+  have hr := s.range
+  refine ⟨⟨?_, by omega, ?_, ?_⟩, ec, eb, eg, fun i hi => by rw [rs i hi, ef], r0⟩
   · rw [ec]
     refine ⟨by omega, v1, by omega, by rw [r2], ?_, ?_, ?_⟩
     · intro j hj i hi
       rw [rl j hj, bit_ones (by rw [ofN _ (by omega)]; omega) hi, ofN _ (by omega)]
       by_cases h : 64 * j + i < c.toNat
-      · simp [h, rs _ h, freeWord]
+      · rw [decide_eq_true h, rs _ h, freeWord, decide_eq_true ⟨by omega, by omega⟩]; rfl
       · simp [h]
     · intro k hk i hi
       rw [rm k hk, bit_ones (by rw [ofN _ (by omega)]; omega) hi, ofN _ (by omega), hl]
@@ -235,11 +290,14 @@ theorem startMem_spec {c b : UInt64} (s : Storage c b) : Started c b s (startMem
         simp [h, e]
       · simp [h]; omega
   · unfold batchAt; rw [ec, eb, es]; omega
-  · intro i hi; rw [ec] at hi; rw [rs i hi]; simp
+  · intro i hi; rw [ec] at hi; rw [rs i hi, ef, eg]; omega
 
 /-- Starts a pool with every slot free, whatever the memory held. The memory
-must be at least `poolWords c b` words, and that must not be 0. -/
+must be at least `poolWords c b` words, and that must not be 0. The first holder of each
+slot gets generation `f`, and the slot is retired after generation `l`: `f` is at most
+`l`, which is below `2 ^ 48`. -/
 @[export cada_pool_start]
-def start (c b : UInt64) (s : Storage c b) : Pool := ⟨startMem c b s, (startMem_spec s).wf⟩
+def start (c b f l : UInt64) (s : Storage c b f l) : Pool :=
+  ⟨startMem c b f l s, (startMem_spec s).wf⟩
 
 end Cada.Core.Pool

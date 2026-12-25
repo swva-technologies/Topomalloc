@@ -10,7 +10,9 @@ A pool is one of two kinds:
 
 * a `tagged` pool counts a generation for each slot, so the name of a slot can
   leave the process as a `Handle` and a stale one is refused. A slot whose
-  generations run out is retired, never reused;
+  generations run out is retired, never reused. The generations are a range chosen at
+  start, so a pool that starts again without its old memory can use a range that no
+  handle from before is in;
 * a `plain` pool counts nothing and retires nothing. Its slots are named by
   index alone, and only inside the process, where the Rust face makes the name
   a non-`Copy` value. The region heap's slabs are plain pools.
@@ -28,9 +30,14 @@ def generations : Nat := 2 ^ 48
 inductive Kind where
   /-- No generations: slots are named only inside the process. -/
   | plain
-  /-- Generations: handles may leave the process. -/
-  | tagged
+  /-- Generations, up to and including `last`: handles may leave the process. -/
+  | tagged (last : Nat)
   deriving DecidableEq, Repr
+
+/-- The largest generation of a slot. -/
+def Kind.last : Kind → Nat
+  | plain => 0
+  | tagged l => l
 
 /-- One slot. A `plain` pool's generation stays 0. -/
 inductive Slot where
@@ -59,11 +66,10 @@ def isRetired : Slot → Bool
   | retired => true
   | _ => false
 
-/-- The slot's generation is in range, and generations and retirement occur only
-in a tagged pool. -/
+/-- The slot's generation is one the pool uses, and only a tagged pool retires slots. -/
 def Ok (kind : Kind) : Slot → Prop
-  | free g | live g => g < generations ∧ (kind = .plain → g = 0)
-  | retired => kind = .tagged
+  | free g | live g => g ≤ kind.last
+  | retired => kind ≠ .plain
 
 end Slot
 
@@ -95,7 +101,7 @@ structure State where
 
 /-- Why a call was refused. -/
 inductive Refusal where
-  /-- No slots, or more than an index can name. -/
+  /-- No slots, or more than an index can name; or no generations, or some too large. -/
   | badConfig
   /-- No slot is free. -/
   | exhausted
@@ -107,9 +113,10 @@ inductive Refusal where
   | untagged
   deriving DecidableEq, Repr
 
-/-- A pool with every slot free. -/
-def start (kind : Kind) (capacity : Nat) : Except Refusal State :=
-  if 0 < capacity ∧ capacity ≤ maxCapacity then .ok ⟨kind, .replicate capacity (.free 0)⟩
+/-- A pool with every slot free. Its first holders get generation `first`. -/
+def start (kind : Kind) (capacity : Nat) (first : Nat := 0) : Except Refusal State :=
+  if (0 < capacity ∧ capacity ≤ maxCapacity) ∧ first ≤ kind.last ∧ kind.last < generations then
+    .ok ⟨kind, .replicate capacity (.free first)⟩
   else .error .badConfig
 
 namespace State
@@ -134,7 +141,7 @@ def Holds (s : State) (h : Handle) : Prop := s.slots[h.index]? = some (.live h.g
 
 /-- What every reachable state satisfies. -/
 def Invariant (s : State) : Prop :=
-  0 < s.capacity ∧ s.capacity ≤ maxCapacity ∧ ∀ x ∈ s.slots, x.Ok s.kind
+  0 < s.capacity ∧ s.capacity ≤ maxCapacity ∧ s.kind.last < generations ∧ ∀ x ∈ s.slots, x.Ok s.kind
 
 end State
 
@@ -142,7 +149,7 @@ end State
 def Kind.next (kind : Kind) (g : Nat) : Slot :=
   match kind with
   | .plain => .free g
-  | .tagged => if g + 1 < generations then .free (g + 1) else .retired
+  | .tagged last => if g < last then .free (g + 1) else .retired
 
 /-- Takes the free slot with the lowest index. -/
 def take (s : State) : Except Refusal (Handle × State) :=
@@ -177,7 +184,7 @@ def release (s : State) (i : Nat) : Except Refusal State :=
 def resolve (s : State) (h : Handle) : Except Refusal Nat :=
   match s.kind with
   | .plain => .error .untagged
-  | .tagged =>
+  | .tagged _ =>
     if s.slots[h.index]? = some (.live h.generation) then .ok h.index else .error .stale
 
 /-- Gives back the slot a handle names, if the handle is current. -/

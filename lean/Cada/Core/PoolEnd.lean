@@ -38,7 +38,8 @@ decreasing_by
 structure Ended (m m' : Mem) (i : Nat) : Prop where
   /-- Each held slot's word moved on, and no other slot changed. -/
   slots : ∀ j < cap m, m'.read (21 + j) =
-    if i ≤ j ∧ (m.read (21 + j)).toNat % 2 = 1 then m.read (21 + j) + 1 else m.read (21 + j)
+    if i ≤ j ∧ (m.read (21 + j)).toNat % 2 = 1 then nextWord (m.read (21 + j)) (m.read 3)
+      else m.read (21 + j)
   /-- Nothing else outside the bitmap changed. -/
   frame : ∀ x, (x < 4 ∨ batchAt m ≤ x) → m'.read x = m.read x
 
@@ -53,9 +54,10 @@ theorem endFrom_spec (p : Pool) (c i : UInt64) (hc : c.toNat = cap p.mem) :
     have ec : cap (giveBack p.mem p.wf i hi) = cap p.mem := by
       unfold cap; rw [r.frame 2 (.inl (by omega))]
     have eb : batchAt (giveBack p.mem p.wf i hi) = batchAt p.mem := by unfold batchAt; rw [ec]
+    have e3 : (giveBack p.mem p.wf i hi).read 3 = p.mem.read 3 := r.frame 3 (.inl (by omega))
     rw [endFrom, dite_eq_left h, dite_eq_left h1]
     refine ⟨fun j hj => ?_, fun x hx => ?_⟩
-    · rw [ih.slots j (by rw [ec]; exact hj), r.slots j hj, e1]
+    · rw [ih.slots j (by rw [ec]; exact hj), r.slots j hj, e1, e3]
       by_cases e : j = i.toNat
       · subst e
         rw [ite_eq_left rfl, ite_eq_right (by omega), ite_eq_left ⟨Nat.le_refl _, odd⟩]
