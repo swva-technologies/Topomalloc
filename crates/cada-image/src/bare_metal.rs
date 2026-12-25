@@ -173,7 +173,7 @@ fn report<const N: usize>(
 /// through every level of the index.
 fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<6>> {
     use pool::replay::Subject;
-    let mut pool = M::start(memory, CAPACITY, BATCH)?;
+    let mut pool = M::start(memory, CAPACITY, BATCH, (0, (1 << 48) - 1))?;
     for _ in 0..CAPACITY / 2 {
         pool.take()?;
     }

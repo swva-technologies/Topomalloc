@@ -17,8 +17,8 @@ const CALLS: &[Call] = &[
     Call {
         name: "start",
         module: "PoolStart",
-        rust: "(capacity: u64, batch: u64, memory: *mut u64) -> *mut u64",
-        c: "lean_object *(uint64_t, uint64_t, lean_object *)",
+        rust: "(capacity: u64, batch: u64, first: u64, last: u64, memory: *mut u64) -> *mut u64",
+        c: "lean_object *(uint64_t, uint64_t, uint64_t, uint64_t, lean_object *)",
     },
     Call {
         name: "take",

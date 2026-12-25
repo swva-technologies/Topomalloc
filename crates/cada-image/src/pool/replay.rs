@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Replays the specification's vectors. `PoolVectors.lean` states their format.
 
-use cada_pool::{Exhausted, Handle, Pool, Slot};
+use cada_pool::{Exhausted, Generations, Handle, Pool, Slot};
 
 use super::direct::Direct;
 use crate::vectors::{Failure, Vectors};
@@ -88,8 +88,13 @@ impl Subject for Direct<'_> {
 pub(crate) trait Maker {
     /// The pool it makes.
     type Pool<'a>: Subject;
-    /// Starts one in `memory`.
-    fn start(memory: &mut [u64], capacity: u32, batch: u32) -> Option<Self::Pool<'_>>;
+    /// Starts one in `memory` with this first and last generation.
+    fn start(
+        memory: &mut [u64],
+        capacity: u32,
+        batch: u32,
+        generations: (u64, u64),
+    ) -> Option<Self::Pool<'_>>;
 }
 
 /// The core compiled from Lean.
@@ -98,8 +103,19 @@ pub(crate) struct Linked;
 impl Maker for Linked {
     type Pool<'a> = Pool<'a, Replayed>;
 
-    fn start(memory: &mut [u64], capacity: u32, batch: u32) -> Option<Self::Pool<'_>> {
-        Pool::start(memory, capacity, batch).ok()
+    fn start(
+        memory: &mut [u64],
+        capacity: u32,
+        batch: u32,
+        generations: (u64, u64),
+    ) -> Option<Self::Pool<'_>> {
+        Pool::start_in(
+            memory,
+            capacity,
+            batch,
+            Generations::new(generations.0, generations.1)?,
+        )
+        .ok()
     }
 }
 
@@ -109,8 +125,18 @@ pub(crate) struct Written;
 impl Maker for Written {
     type Pool<'a> = Direct<'a>;
 
-    fn start(memory: &mut [u64], capacity: u32, batch: u32) -> Option<Self::Pool<'_>> {
-        Some(Direct::start(memory, capacity as usize, batch as usize))
+    fn start(
+        memory: &mut [u64],
+        capacity: u32,
+        batch: u32,
+        generations: (u64, u64),
+    ) -> Option<Self::Pool<'_>> {
+        Some(Direct::start(
+            memory,
+            capacity as usize,
+            batch as usize,
+            generations,
+        ))
     }
 }
 
@@ -120,10 +146,13 @@ pub(crate) fn replay<M: Maker>(memory: &mut [u64]) -> Result<usize, Failure> {
     let mut vectors = Vectors::new(VECTORS);
     while let Some(capacity) = vectors.first()? {
         let capacity = u32::try_from(capacity).map_err(|_| vectors.malformed())?;
-        let (batch, count) = (vectors.small()?, vectors.next()?);
+        let batch = vectors.small()?;
+        let generations = (vectors.next()?, vectors.next()?);
+        let count = vectors.next()?;
         // What the memory held before must not matter.
         memory.fill(0x5555_5555_5555_5555);
-        let mut pool = M::start(memory, capacity, batch).ok_or(Failure::Differs(vectors.agreed))?;
+        let mut pool = M::start(memory, capacity, batch, generations)
+            .ok_or(Failure::Differs(vectors.agreed))?;
         for _ in 0..count {
             let agrees = agrees(&mut pool, &mut vectors)?;
             vectors.check(agrees)?;
@@ -213,8 +242,19 @@ mod tests {
     impl<const CALL: u32> Maker for WrongMaker<CALL> {
         type Pool<'a> = Wrong<'a, CALL>;
 
-        fn start(memory: &mut [u64], capacity: u32, batch: u32) -> Option<Self::Pool<'_>> {
-            Linked::start(memory, capacity, batch).map(Wrong)
+        fn start(
+            memory: &mut [u64],
+            capacity: u32,
+            batch: u32,
+            generations: (u64, u64),
+        ) -> Option<Self::Pool<'_>> {
+            // The pools whose range is ignored, but for its first, never retire a slot.
+            let last = if CALL == 5 {
+                (1 << 48) - 1
+            } else {
+                generations.1
+            };
+            Linked::start(memory, capacity, batch, (generations.0, last)).map(Wrong)
         }
     }
 
@@ -228,6 +268,7 @@ mod tests {
             replay::<WrongMaker<2>>(memory),
             replay::<WrongMaker<3>>(memory),
             replay::<WrongMaker<4>>(memory),
+            replay::<WrongMaker<5>>(memory),
         ] {
             assert!(matches!(result, Err(Failure::Differs(_))), "{result:?}");
         }

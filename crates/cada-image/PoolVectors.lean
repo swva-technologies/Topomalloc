@@ -7,8 +7,8 @@ answers, for `cada-image` to compare with the compiled core. The proof already
 says that they agree; the replay checks what the proof has to trust, which is
 Lean's compiler, the C compiler and the two memory primitives.
 
-The output is decimal numbers. A run is `capacity batch count` and then `count`
-calls. A call is `0 0` for take, `1 n` for take many, `2 handle` for resolve or
+The output is decimal numbers. A run is `capacity batch first last count`, where `first`
+and `last` are the range of generations, and then `count` calls. A call is `0 0` for take, `1 n` for take many, `2 handle` for resolve or
 `3 handle` for release or `4 0` for release all, then its answer: a status (0 done, 1 exhausted, 2 stale)
 and, when that is 0, a handle, or a count and as many handles, or an index, or
 nothing.
@@ -39,8 +39,9 @@ def pick (g : Gen) : Handle × Gen :=
   let (j, g) := draw g (max 1 g.gone.size)
   match kind with
   | 0 => (g.gone.getD j ⟨0, 0⟩, g)
-  | 1 => let h := g.held.getD i ⟨0, 0⟩; (⟨h.index, h.generation + 1⟩, g)
+  | 1 => let h := g.held.getD i ⟨0, 0⟩; (⟨h.index, (h.generation + 1) % generations⟩, g)
   | 2 => (⟨g.pool.capacity % maxCapacity, 0⟩, g)
+  | 4 => let h := g.held.getD i ⟨0, 0⟩; (⟨h.index, h.generation - 1⟩, g)
   | 3 => (.decode g.seed.toNat, g)
   | _ => (g.held.getD i ⟨0, 0⟩, g)
 
@@ -79,20 +80,26 @@ def call (g : Gen) (eager batch : Nat) : String × Gen :=
       | (s, _) => (s!"3 {h.encode} 2", { g with pool := s })
 
 /-- One run. The first half mostly takes and the second mostly gives back. -/
-def printRun (capacity batch count : Nat) (seed : UInt64) : IO Unit := do
-  let .ok pool := start .tagged capacity | throw (IO.userError "no such pool")
-  IO.println s!"{capacity} {batch} {count}"
+def printRun (capacity batch count first last : Nat) (seed : UInt64) : IO Unit := do
+  let .ok pool := start (.tagged last) capacity first | throw (IO.userError "no such pool")
+  IO.println s!"{capacity} {batch} {first} {last} {count}"
   let mut g : Gen := { pool, seed }
   for i in [0:count] do
     let (line, g') := call g (if i < count / 2 then 6 else 3) batch
     IO.println line
     g := g'
 
-/-- Every shape near a word boundary at each level, and the largest pool. -/
+/-- Every shape near a word boundary at each level, and the largest pool. Then ranges of
+generations that run out, at the start, in the middle and at the end of all there are. -/
 def main : IO Unit := do
   let mut seed : UInt64 := 1
   for (capacity, batch, count) in
       [(1, 1, 60), (2, 2, 100), (63, 7, 300), (64, 64, 300), (65, 5, 400), (128, 16, 400),
        (200, 33, 600), (4095, 300, 200), (4096, 64, 60), (4097, 700, 60), (65536, 9, 12)] do
-    printRun capacity batch count seed
+    printRun capacity batch count 0 (generations - 1) seed
+    seed := seed + 1
+  for (capacity, batch, count, first, last) in
+      [(1, 1, 40, 7, 7), (3, 2, 200, 0, 5), (64, 8, 400, 1 <<< 40, (1 <<< 40) + 1),
+       (70, 16, 500, generations - 3, generations - 1)] do
+    printRun capacity batch count first last seed
     seed := seed + 1

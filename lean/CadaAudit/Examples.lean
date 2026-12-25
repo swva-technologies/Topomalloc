@@ -91,7 +91,7 @@ def empty : BlockTree.State := ⟨12, [(⟨0, 20⟩, .free)]⟩
 /-! ## Pool -/
 
 #guard
-  match Pool.start .tagged 3 with
+  match Pool.start (.tagged (2 ^ 48 - 1)) 3 with
   | .error _ => false
   | .ok s =>
     match Pool.takeMany s 5 with
@@ -105,7 +105,14 @@ def empty : BlockTree.State := ⟨12, [(⟨0, 20⟩, .free)]⟩
             (Pool.take s).toOption.map (·.1) = some ⟨1, 1⟩
 
 -- The last generation retires the slot instead of wrapping.
-#guard Pool.release ⟨.tagged, [.live (2 ^ 48 - 1)]⟩ 0 = .ok ⟨.tagged, [.retired]⟩
+#guard Pool.release ⟨.tagged 9, [.live 9]⟩ 0 = .ok ⟨.tagged 9, [.retired]⟩
+#guard Pool.release ⟨.tagged 9, [.live 8]⟩ 0 = .ok ⟨.tagged 9, [.free 9]⟩
+
+-- A pool of generations 5 to 9 knows no handle of one of 0 to 4.
+#guard Pool.start (.tagged 9) 2 5 = .ok ⟨.tagged 9, [.free 5, .free 5]⟩
+#guard Pool.resolve ⟨.tagged 9, [.live 5, .free 5]⟩ ⟨0, 4⟩ = .error .stale
+#guard Pool.start (.tagged 9) 2 10 = .error .badConfig
+#guard Pool.start (.tagged (2 ^ 48)) 2 = .error .badConfig
 #guard Pool.release ⟨.plain, [.live 0]⟩ 0 = .ok ⟨.plain, [.free 0]⟩
 #guard Pool.start .plain 65537 = .error .badConfig
 

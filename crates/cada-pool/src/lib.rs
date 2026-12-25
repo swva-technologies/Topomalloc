@@ -26,6 +26,26 @@
 //! assert!(pool.resolve(handle).is_err()); // stale, and stale for ever
 //! ```
 //!
+//! A pool that loses its memory, as when its process restarts, must still refuse the
+//! handles it issued before. Start it with [`Pool::start_in`] and a range of
+//! [`Generations`] that no earlier life used:
+//!
+//! ```
+//! # use cada_pool::{Generations, Pool};
+//! // Every life gets 2^32 generations. Whoever starts the process counts the lives.
+//! let life = |n: u64| Generations::new(n << 32, (n << 32) + 0xffff_ffff).unwrap();
+//!
+//! let mut memory = [0; 100];
+//! let mut pool = Pool::<()>::start_in(&mut memory, 64, 8, life(0)).unwrap();
+//! let handle = pool.take().unwrap().handle();
+//!
+//! let mut memory = [0; 100]; // nothing is left of the first
+//! let mut pool = Pool::<()>::start_in(&mut memory, 64, 8, life(1)).unwrap();
+//! let slot = pool.take().unwrap();
+//! assert!(pool.resolve(handle).is_err());
+//! assert_eq!(pool.resolve(slot.handle()), Ok(0));
+//! ```
+//!
 //! A slot is given back by value, so giving it back twice does not compile:
 //!
 //! ```compile_fail,E0382
@@ -147,6 +167,36 @@ pub enum StartError {
     Memory(usize),
 }
 
+/// The generations a pool may use, from the first to the last: a part of the `2^48` that
+/// a [`Handle`] can name.
+///
+/// A slot's holders get one each, in turn, and the slot retires after the last. Two pools
+/// whose ranges do not meet refuse each other's handles, for ever.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Generations {
+    first: u64,
+    last: u64,
+}
+
+impl Generations {
+    /// All that there are.
+    pub const ALL: Self = Self {
+        first: 0,
+        last: (1 << 48) - 1,
+    };
+
+    /// Those from `first` to `last`, both included. `None` if there are none, or if `last`
+    /// does not fit in 48 bits.
+    #[must_use]
+    pub const fn new(first: u64, last: u64) -> Option<Self> {
+        if first <= last && last <= Self::ALL.last {
+            Some(Self { first, last })
+        } else {
+            None
+        }
+    }
+}
+
 /// A pool of slots. `T` names it, so that a slot of one pool cannot be given to
 /// another; give each pool a type of its own.
 pub struct Pool<'a, T> {
@@ -170,17 +220,42 @@ impl<'a, T> Pool<'a, T> {
 
     /// Starts a pool with every slot free. What the memory held does not matter.
     ///
-    /// A handle from a pool that used this memory before can match a slot of this
-    /// one, because generations start again from 0. To empty a pool whose handles may
-    /// still be out there, keep it and call [`release_all`](Self::release_all).
+    /// A handle from a pool that had these slots before can match a slot of this one,
+    /// because generations start again from 0. To empty a pool whose handles may still be
+    /// out there, keep it and call [`release_all`](Self::release_all). If its memory is
+    /// lost, use [`start_in`](Self::start_in).
     pub fn start(memory: &'a mut [u64], capacity: u32, batch: u32) -> Result<Self, StartError> {
+        Self::start_in(memory, capacity, batch, Generations::ALL)
+    }
+
+    /// Starts a pool, as [`start`](Self::start) does, that uses only these generations. It
+    /// refuses for ever each handle with another one, whoever issued it.
+    ///
+    /// A slot is out of service after as many releases as there are generations in the
+    /// range, so leave room: `2^32` last over an hour if one slot is released a million
+    /// times a second.
+    pub fn start_in(
+        memory: &'a mut [u64],
+        capacity: u32,
+        batch: u32,
+        generations: Generations,
+    ) -> Result<Self, StartError> {
         let words = Self::words(capacity, batch).ok_or(StartError::Shape)?;
         let memory = memory.get_mut(..words).ok_or(StartError::Memory(words))?;
         // The last `batch` words hold a batch; `words` is more than `batch`.
         let batch_at = usize::try_from(batch).map_or(0, |b| words.saturating_sub(b));
         // SAFETY: `memory` is ours alone for `'a` and is exactly as long as
-        // `cada_pool_words` said, which was not 0. That is all `Storage` asks.
-        unsafe { linked::cada_pool_start(capacity.into(), batch.into(), memory.as_mut_ptr()) };
+        // `cada_pool_words` said, which was not 0. `Generations` holds a first that is at
+        // most its last, and a last below 2^48. That is all `Storage` asks.
+        unsafe {
+            linked::cada_pool_start(
+                capacity.into(),
+                batch.into(),
+                generations.first,
+                generations.last,
+                memory.as_mut_ptr(),
+            );
+        }
         Ok(Self {
             memory,
             batch_at,
@@ -288,7 +363,7 @@ impl<T> fmt::Debug for Pool<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Pool")
             .field("capacity", &self.word(2))
-            .field("batch", &self.word(3))
+            .field("last_generation", &(self.word(3) >> 16))
             .finish_non_exhaustive()
     }
 }
@@ -353,6 +428,35 @@ mod tests {
         assert_eq!(pool.take().err(), Some(Exhausted));
         pool.release(other).unwrap();
         assert_eq!(pool.take().map(|s| s.index()), Ok(1));
+    }
+
+    #[test]
+    fn a_range_of_generations_is_used_up_and_kept_to() {
+        assert_eq!(Generations::new(1, 0), None);
+        assert_eq!(Generations::new(0, 1 << 48), None);
+        assert_eq!(Generations::new(0, (1 << 48) - 1), Some(Generations::ALL));
+        let mut memory = [0; 30];
+        let range = Generations::new(5, 6).unwrap();
+        let mut pool = Pool::<()>::start_in(&mut memory, 2, 2, range).unwrap();
+        let raw = |index: u64, generation: u64| Handle::from_raw(generation << 16 | index);
+        for expected in [raw(0, 5), raw(0, 6), raw(1, 5), raw(1, 6)] {
+            let slot = pool.take().unwrap();
+            assert_eq!(slot.handle(), expected);
+            for generation in (0..10).filter(|&g| raw(slot.index().into(), g) != expected) {
+                let other = raw(slot.index().into(), generation);
+                assert_eq!(pool.resolve(other), Err(Stale));
+                assert_eq!(pool.release_handle(other), Err(Stale));
+            }
+            pool.release(slot).unwrap();
+        }
+        assert_eq!(pool.take().err(), Some(Exhausted));
+        // The batch limit shares a word with the range.
+        let last = Generations::new((1 << 48) - 1, (1 << 48) - 1).unwrap();
+        let mut memory = std::vec![0; Pool::<()>::words(65_536, 65_536).unwrap()];
+        let mut pool = Pool::<()>::start_in(&mut memory, 65_536, 65_536, last).unwrap();
+        assert_eq!(pool.take_many(u32::MAX, |_| ()), Ok(65_536));
+        pool.release_all();
+        assert_eq!(pool.take().err(), Some(Exhausted));
     }
 
     #[test]
