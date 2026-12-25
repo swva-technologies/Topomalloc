@@ -32,7 +32,7 @@ theorem poolWords_ne_zero {c b : UInt64} :
       · have e : (batchBase c + b).toNat = 21 + c.toNat + wordsFor c.toNat + b.toNat := by
           have : wordsFor c.toNat ≤ 1024 := by unfold wordsFor; omega
           rw [UInt64.toNat_add, toNat_batchBase h1]; omega
-        rw [if_pos h1, if_pos h2, if_neg h3, e]
+        rw [ite_eq_left h1, ite_eq_left h2, ite_eq_right h3, e]
         exact ⟨fun _ => ⟨h1, h2, by omega⟩, fun _ => by omega⟩
     · simp [h1, h2]
   · simp [h1]
@@ -43,7 +43,8 @@ theorem toNat_poolWords {c b : UInt64} (h : poolWords c b ≠ 0) :
   have h3' : b ≠ 0 := by rintro rfl; simp at h3
   have : wordsFor c.toNat ≤ 1024 := by unfold wordsFor; omega
   unfold poolWords
-  rw [if_pos (UInt64.le_iff_toNat_le.mpr h1), if_pos (UInt64.le_iff_toNat_le.mpr h2), if_neg h3',
+  rw [ite_eq_left (UInt64.le_iff_toNat_le.mpr h1), ite_eq_left (UInt64.le_iff_toNat_le.mpr h2),
+    ite_eq_right h3',
     UInt64.toNat_add, toNat_batchBase h1]
   omega
 
@@ -81,20 +82,20 @@ theorem fill_spec (m : Mem) (base count n k : UInt64) (hb : base.toNat + count.t
     have e : (k + 1).toNat = k.toNat + 1 := by
       have := count.toNat_lt; rw [UInt64.toNat_add]; simp; omega
     have ea : (base + k).toNat = base.toNat + k.toNat := by rw [UInt64.toNat_add]; omega
-    rw [fill, dif_pos h]
+    rw [fill, dite_eq_left h]
     refine ⟨by rw [ih.1, Mem.size_set], fun x => ?_⟩
     rw [ih.2 x, e, Mem.read_set, ea]
     by_cases h1 : x = base.toNat + k.toNat
     · subst h1
-      rw [if_neg (by omega), if_pos rfl, if_pos (by omega)]
+      rw [ite_eq_right (by omega), ite_eq_left rfl, ite_eq_left (by omega)]
       simp
     · by_cases h2 : base.toNat + (k.toNat + 1) ≤ x ∧ x < base.toNat + count.toNat
-      · rw [if_pos h2, if_pos (by omega)]
-      · rw [if_neg h2, if_neg h1, if_neg (by omega)]
+      · rw [ite_eq_left h2, ite_eq_left (by omega)]
+      · rw [ite_eq_right h2, ite_eq_right h1, ite_eq_right (by omega)]
   | case2 m k hb h =>
     have hk : ¬ k.toNat < count.toNat := h
-    rw [fill, dif_neg h]
-    exact ⟨rfl, fun x => by rw [if_neg (by omega)]⟩
+    rw [fill, dite_eq_right h]
+    exact ⟨rfl, fun x => by rw [ite_eq_right (by omega)]⟩
 
 /-- Writes the words of a pool with every slot free. -/
 def startMem (c b : UInt64) (s : Storage c b) : Mem :=
@@ -196,13 +197,14 @@ theorem startMem_spec {c b : UInt64} (s : Storage c b) : Started c b s (startMem
   have rm : ∀ k < 16, (startMem c b s).read (5 + k) =
       ones ((c + 63) >>> (6 : UInt64)) (UInt64.ofNat k) := by
     intro k hk
-    rw [r, if_neg (by omega), if_neg (by omega), if_pos (by omega), Nat.add_sub_cancel_left]
+    rw [r, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_left (by omega),
+      Nat.add_sub_cancel_left]
   have rl : ∀ j < wordsFor c.toNat, (startMem c b s).read (21 + c.toNat + j) =
       ones c (UInt64.ofNat j) := by
-    intro j hj; rw [r, if_pos (by omega), Nat.add_sub_cancel_left]
+    intro j hj; rw [r, ite_eq_left (by omega), Nat.add_sub_cancel_left]
   have rs : ∀ i < c.toNat, (startMem c b s).read (21 + i) = 0 := by
     intro i hi
-    rw [r, if_neg (by omega), if_pos (by omega)]
+    rw [r, ite_eq_right (by omega), ite_eq_left (by omega)]
     exact ones_zero (by rw [ofN _ (by omega)]; omega)
   have ec : cap (startMem c b s) = c.toNat := by unfold cap; rw [r2]
   have eb : batch (startMem c b s) = b.toNat := by unfold batch; rw [r3]

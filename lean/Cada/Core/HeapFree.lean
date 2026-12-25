@@ -88,22 +88,22 @@ theorem detach_lists {m : Mem} {e c g : UInt64} {full : Bool} {s : State} (r : R
   intro m'
   have others : ∀ c', c' ≠ c.toNat → pagesIn m (pre ++ post) c' = pagesIn m s.slabs c' := by
     intro c' hne
-    rw [h1, pagesIn_split, pagesIn_append, if_neg (fun h => hne (h.1.symm.trans h3))]; rfl
+    rw [h1, pagesIn_split, pagesIn_append, ite_eq_right (fun h => hne (h.1.symm.trans h3))]; rfl
   by_cases h0 : sl.pool.freeCount = 0
   · have : m' = m := by simp [m', detach, hf, h0]
     rw [this]
     refine r.lists.congr fun c' _ => ?_
-    rw [h1, pagesIn_split, pagesIn_append, if_neg (by omega)]; rfl
+    rw [h1, pagesIn_split, pagesIn_append, ite_eq_right (by omega)]; rfl
   · have : m' = unlink m e c g r.space r.links hc hg := by simp [m', detach, hf, h0]
     rw [this]
     obtain ⟨_, _, u3, u4, u5⟩ := unlink_spec r.space r.links hc hg
     have hold : pagesIn m s.slabs c.toNat =
         pagesIn m pre c.toNat ++ g.toNat :: pagesIn m post c.toNat := by
-      rw [h1, pagesIn_split, if_pos ⟨h3, by omega⟩, ← eg]; rfl
+      rw [h1, pagesIn_split, ite_eq_left ⟨h3, by omega⟩, ← eg]; rfl
     refine (r.lists.unlink hc hold u3 u4 u5).congr fun c' _ => ?_
     by_cases ec : c' = c.toNat
-    · subst ec; rw [if_pos rfl, pagesIn_append]
-    · rw [if_neg ec]; exact others c' ec
+    · subst ec; rw [ite_eq_left rfl, pagesIn_append]
+    · rw [ite_eq_right ec]; exact others c' ec
 
 /-- Puts page `g` at the front of the list of class `c`. -/
 @[inline] def toFront (m : Mem) (e c g : UInt64) (full : Bool) (h : Space m e.toNat)
@@ -131,8 +131,8 @@ theorem toFront_spec {m : Mem} {e c g : UInt64} {full : Bool} {s : State} (r : R
     intro c'
     rw [pagesIn_cons, hb, ← eg]
     by_cases ec : c' = c.toNat
-    · subst ec; rw [if_pos rfl, if_pos ⟨hc'.trans h3, hn⟩]; rfl
-    · rw [if_neg ec, if_neg (fun h => ec (h.1.symm.trans (hc'.trans h3)))]; rfl
+    · subst ec; rw [ite_eq_left rfl, ite_eq_left ⟨hc'.trans h3, hn⟩]; rfl
+    · rw [ite_eq_right ec, ite_eq_right (fun h => ec (h.1.symm.trans (hc'.trans h3)))]; rfl
   -- the page is in no list once the slab has left
   have hp := r.pages_pairwise
   rw [h1] at hp
@@ -143,13 +143,13 @@ theorem toFront_spec {m : Mem} {e c g : UInt64} {full : Bool} {s : State} (r : R
     exact (List.pairwise_cons.mp hp).1 a (List.mem_filter.mp h2).1 (by rw [h4, eg])
   unfold toFront
   by_cases hh : getRow m e c 4 r.space hc (by decide) = g
-  · simp only [if_pos hh]
+  · simp only [ite_eq_left hh]
     have hh' : headOf m e.toNat c.toNat = g.toNat := by rw [← hh, getRow_eq]; rfl
     refine ⟨.refl .., r.links, r.lists.congr fun c' _ => ?_⟩
     rw [hnew]
     by_cases ec : c' = c.toNat
     · subst ec
-      rw [if_pos rfl]
+      rw [ite_eq_left rfl]
       have hl := r.lists.link _ hc
       rw [hh', h1, pagesIn_split] at hl
       have hpre : pagesIn m pre c.toNat = [] := by
@@ -162,14 +162,14 @@ theorem toFront_spec {m : Mem} {e c g : UInt64} {full : Bool} {s : State} (r : R
       split
       · rw [eg]; rfl
       next hx =>
-        rw [if_neg hx] at hl
+        rw [ite_eq_right hx] at hl
         rcases e2 : pagesIn m post c.toNat with _ | ⟨y, ys⟩
         · rw [e2] at hl; exact absurd hl g0
         · rw [e2] at hl
           exact absurd (by rw [pagesIn_append, e2, hl.1]; simp) (hout c.toNat)
-    · rw [if_neg ec, h1, pagesIn_split, pagesIn_append,
-        if_neg (fun h => ec (h.1.symm.trans h3))]; rfl
-  · simp only [if_neg hh]
+    · rw [ite_eq_right ec, h1, pagesIn_split, pagesIn_append,
+        ite_eq_right (fun h => ec (h.1.symm.trans h3))]; rfl
+  · simp only [ite_eq_right hh]
     have hd := detach_spec (full := full) r.space r.links hc hg
     have hL := detach_lists r hc hg h1 h3 eg hf
     have hs := (r.space.low hd.1.low).1
@@ -237,7 +237,8 @@ theorem freeSlot_at {m : Mem} {e c g i : UInt64} {s : State} {sl : Slab} {o : Na
   have hfree : sl.free o = some { sl with pool :=
       { sl.pool with slots := sl.pool.slots.set i.toNat (.free 0) } } := by
     unfold Slab.free
-    rw [if_pos ⟨by omega, by rw [ho]; simp⟩, ho, Nat.add_sub_cancel_left, Nat.mul_div_cancel _ hz]
+    rw [ite_eq_left ⟨by omega, by rw [ho]; simp⟩, ho, Nat.add_sub_cancel_left,
+      Nat.mul_div_cancel _ hz]
     simp only [Cada.Pool.release, h5, hok.2.2.2.2.1]
     rfl
   -- a slab that frees it holds the byte
@@ -345,7 +346,7 @@ theorem freeHeld_spec {m : Mem} {e c g i : UInt64} {s : State} {sl : Slab} {o : 
     have est : stateOf q = s.tree := (hs.low low).2.1.trans r.tree
     have em : m' = giveBlock q hqs.tree (getRec m e g 0 hs hg (by decide))
         (getRow m e c 0 hs hc (by decide)) := by
-      subst hqq; subst hdd; simp only [m', freeHeld]; rw [if_pos hcd]
+      subst hqq; subst hdd; simp only [m', freeHeld]; rw [ite_eq_left hcd]
     obtain ⟨g1, g2, g3, g4, g5⟩ := giveBlock_spec (b := sl.block) hqs
       (y := getRec m e g 0 hs hg (by decide)) (k := getRow m e c 0 hs hc (by decide))
       (by rw [est, ← r.tree]; exact r.slab_live hsl) (by rw [getRec_eq, h4]; exact ka.offset)
@@ -355,30 +356,30 @@ theorem freeHeld_spec {m : Mem} {e c g i : UInt64} {s : State} {sl : Slab} {o : 
     generalize giveBlock q hqs.tree _ _ = z at g1 g2 g3 g4 g5
     have hf : Cada.Heap.free s o = .ok { s with tree := stateOf z, slabs := pre ++ post } := by
       unfold Cada.Heap.free
-      simp only [hfs, if_pos (hcond.mp hcd), g5]
+      simp only [hfs, ite_eq_left (hcond.mp hcd), g5]
     rw [hf] at hspec
     refine ⟨g1, fun c' f hc' hf' => ?_, _, hf, ?_⟩
-    · rw [g3.row, t2 _ _ hc' (by omega), if_neg (by simp; omega), hd.1.row _ _ hc' (by omega)]
+    · rw [g3.row, t2 _ _ hc' (by omega), ite_eq_right (by simp; omega), hd.1.row _ _ hc' (by omega)]
     · refine r.given (large := s.large) low (fun x => (hd.1.only x).trans (hs.same hd.1.low)
         ⟨fun f _ => t3 _ f, fun y hy _ => t4 y (by unfold bitsOf at hy; omega)⟩)
         (fun c' hc' => ⟨?_, ?_⟩) (fun c' hc' => ?_) ?_ ?_ g2 g3 g4 rfl ?_ (fun _ h => h) hspec.1
-      · rw [t2 _ _ hc' (by decide), if_neg (by simp), hd.1.row _ _ hc' (by decide)]
-      · rw [t2 _ _ hc' (by decide), if_neg (by simp), hd.1.row _ _ hc' (by decide)]
+      · rw [t2 _ _ hc' (by decide), ite_eq_right (by simp), hd.1.row _ _ hc' (by decide)]
+      · rw [t2 _ _ hc' (by decide), ite_eq_right (by simp), hd.1.row _ _ hc' (by decide)]
       · have h6 := hcnt c'
         have h7 := (hcond.mp hcd).2
         rw [t2 _ _ hc' (by decide)]
         by_cases ec : c' = c.toNat
-        · rw [if_pos ⟨ec, rfl⟩, pred_toNat (by omega), ek]
-          rw [if_pos (h3.trans ec.symm)] at h6
+        · rw [ite_eq_left ⟨ec, rfl⟩, pred_toNat (by omega), ek]
+          rw [ite_eq_left (h3.trans ec.symm)] at h6
           rw [h3, ← ec]; omega
-        · rw [if_neg (fun h => ec h.1), hd.1.row _ _ hc' (by decide), (r.cls _ hc').count]
-          rw [if_neg (fun h => ec (h.symm.trans h3))] at h6; exact h6
+        · rw [ite_eq_right (fun h => ec h.1), hd.1.row _ _ hc' (by decide), (r.cls _ hc').count]
+          rw [ite_eq_right (fun h => ec (h.symm.trans h3))] at h6; exact h6
       · have T : Tied d q e.toNat := ⟨fun c' hc' => congrArg UInt64.toNat (by
-          rw [t2 _ _ hc' (by decide), if_neg (by simp)]),
+          rw [t2 _ _ hc' (by decide), ite_eq_right (by simp)]),
           fun x _ => ⟨congrArg _ (t3 x 4), congrArg _ (t3 x 3)⟩⟩
         exact T.links hd.2
       · have T : Tied d q e.toNat := ⟨fun c' hc' => congrArg UInt64.toNat (by
-          rw [t2 _ _ hc' (by decide), if_neg (by simp)]),
+          rw [t2 _ _ hc' (by decide), ite_eq_right (by simp)]),
           fun x _ => ⟨congrArg _ (t3 x 4), congrArg _ (t3 x 3)⟩⟩
         refine T.lists (fun c' _ x hx => ?_) hL
         obtain ⟨a, ha, rfl⟩ := List.mem_map.mp hx
@@ -400,11 +401,11 @@ theorem freeHeld_spec {m : Mem} {e c g i : UInt64} {s : State} {sl : Slab} {o : 
     have em : m' = status (mark (toFront m e c g _ hs r.links hc hg) e g (slotBase m e g hs) i
         (getRec m e g 2 hs hg (by decide) - 1) hfsp hg (by rw [f1.low.size]; exact hadd))
         (by rw [k1.low.size]; have := hs.size; omega) 0 := by
-      simp only [m', freeHeld]; rw [if_neg hcd]
+      simp only [m', freeHeld]; rw [ite_eq_right hcd]
     have hf : Cada.Heap.free s o = .ok { s with slabs := { sl with pool :=
         { sl.pool with slots := sl.pool.slots.set i.toNat (.free 0) } } :: (pre ++ post) } := by
       unfold Cada.Heap.free
-      simp only [hfs, if_neg (mt hcond.mpr hcd)]
+      simp only [hfs, ite_eq_right (mt hcond.mpr hcd)]
     rw [hf] at hspec
     have hq := status_quiet (m := mark (toFront m e c g _ hs r.links hc hg) e g (slotBase m e g hs) i
         (getRec m e g 2 hs hg (by decide) - 1) hfsp hg (by rw [f1.low.size]; exact hadd))
@@ -487,16 +488,16 @@ theorem freeMem_spec {m : Mem} {e : UInt64} {s : State} (r : Repr m e.toNat s)
     rcases hk with ⟨sl, h1, h2, h3⟩ | ⟨b, h1, h2, h3, h4⟩
     · have em : m' = freeHeld (find m e ⟨s, r⟩ off) e _ _ _ ⟨s, sl, h2⟩ := by
         simp only [m', freeMem, Mem.get_eq, getRec_eq, UInt64.reduceToNat]
-        rw [dif_pos h0, dif_pos (UInt64.lt_iff_toNat_lt.mpr h1)]
+        rw [dite_eq_left h0, dite_eq_left (UInt64.lt_iff_toNat_lt.mpr h1)]
       obtain ⟨g1, g2, s', g3, g4⟩ := freeHeld_spec h2 h3 hr'
       have ex : x = (s', .done) := by simp only [x, Cada.Heap.exec, g3]
       rw [em, ex]
-      exact ⟨g4, by unfold freeReply; rw [if_pos g1],
+      exact ⟨g4, by unfold freeReply; rw [ite_eq_left g1],
         fun c f hc hf => (g2 c f hc hf).trans (k0 c f hc hf)⟩
     · have hb := (r'.live_iff b).mpr (.inr h2)
       have em : m' = giveBlock (find m e ⟨s, r⟩ off) hs.tree off ((find m e ⟨s, r⟩ off).read 3) := by
         simp only [m', freeMem, Mem.get_eq, getRec_eq, UInt64.reduceToNat]
-        rw [dif_pos h0, dif_neg (mt UInt64.lt_iff_toNat_lt.mp h1)]
+        rw [dite_eq_left h0, dite_eq_right (mt UInt64.lt_iff_toNat_lt.mp h1)]
       obtain ⟨g1, g2, g3, g4, g5⟩ := giveBlock_spec hs hb h3 h4
       rw [r'.tree] at g5
       -- the specification finds the same block
@@ -542,13 +543,13 @@ theorem freeMem_spec {m : Mem} {e : UInt64} {s : State} (r : Repr m e.toNat s)
           ((find m e ⟨s, r⟩ off).read 3)), large := s.large.erase b }, .done) := by
         simp only [x, Cada.Heap.exec, hfr]
       rw [em, ex]
-      refine ⟨?_, by unfold freeReply; rw [if_pos g1], fun c f hc hf => ?_⟩
+      refine ⟨?_, by unfold freeReply; rw [ite_eq_left g1], fun c f hc hf => ?_⟩
       · exact r'.given (slabs := s.slabs) (.refl _ _) (fun _ => ⟨fun _ _ => rfl, fun _ _ _ => rfl⟩)
           (fun _ _ => ⟨rfl, rfl⟩) (fun c hc => (r'.cls c hc).count) r'.links r'.lists g2 g3 g4 rfl
           (fun _ h => h) (fun _ h => List.mem_of_mem_erase h) hspec.1
       · rw [g3.row]; exact k0 c f hc hf
   · have em : m' = find m e ⟨s, r⟩ off := by
-      simp only [m', freeMem, Mem.get_eq, UInt64.reduceToNat]; rw [dif_neg h0]
+      simp only [m', freeMem, Mem.get_eq, UInt64.reduceToNat]; rw [dite_eq_right h0]
     rcases hf with ⟨_, h, _⟩ | ⟨_, h, _⟩ | ⟨h5, hn⟩
     · exact absurd h h0
     · exact absurd h h0
@@ -615,7 +616,7 @@ theorem sizeMem_spec {m : Mem} {e : UInt64} {s : State} (r : Repr m e.toNat s)
         refine List.mem_append_left _ (List.mem_flatMap.mpr ⟨sl, h2, ?_⟩)
         exact Cada.Heap.mem_spansFrom.mpr ⟨_, 0, h6, by rw [h7]⟩
       · simp only [m', sizeMem, Mem.get_eq, getRec_eq, UInt64.reduceToNat]
-        rw [dif_pos h0, if_pos (UInt64.lt_iff_toNat_lt.mpr h1)]
+        rw [dite_eq_left h0, ite_eq_left (UInt64.lt_iff_toNat_lt.mpr h1)]
     · have hk64 : ((find m e ⟨s, r⟩ off).read 3).toNat < 64 := by
         rw [h5]
         obtain ⟨_, y, hy, _, _, h8, h9, _⟩ :=
@@ -631,9 +632,9 @@ theorem sizeMem_spec {m : Mem} {e : UInt64} {s : State} (r : Repr m e.toNat s)
       · rw [toNat_single hk64, h5]
         exact List.mem_append_right _ (List.mem_map.mpr ⟨b, h2, by rw [h3]; rfl⟩)
       · simp only [m', sizeMem, Mem.get_eq, getRec_eq, UInt64.reduceToNat]
-        rw [dif_pos h0, if_neg (mt UInt64.lt_iff_toNat_lt.mp h1)]
+        rw [dite_eq_left h0, ite_eq_right (mt UInt64.lt_iff_toNat_lt.mp h1)]
   · have em : m' = find m e ⟨s, r⟩ off := by
-      simp only [m', sizeMem, Mem.get_eq, UInt64.reduceToNat]; rw [dif_neg h0]
+      simp only [m', sizeMem, Mem.get_eq, UInt64.reduceToNat]; rw [dite_eq_right h0]
     rcases hf with ⟨_, h, _⟩ | ⟨_, h, _⟩ | ⟨h5, hn⟩
     · exact absurd h h0
     · exact absurd h h0

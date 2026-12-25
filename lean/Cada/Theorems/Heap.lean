@@ -353,7 +353,7 @@ theorem start_ok_iff {cfg : Config} (hv : cfg.Valid) :
     exact (hv.2 c (List.mem_range.mp hc)).1
   have h := BlockTree.place_ok_iff hv.1 cfg.reserve
   unfold start
-  rw [if_pos hv]
+  rw [ite_eq_left hv]
   constructor
   · rintro ⟨s, e⟩
     rcases hp : BlockTree.place cfg.region cfg.reserve with r | r
@@ -409,7 +409,7 @@ theorem takeSlot_none {c : Nat} : ∀ {slabs : List Slab},
     · rename_i r e
       simp only [Option.map_eq_none_iff, ih, List.mem_cons, forall_eq_or_imp]
       refine ⟨fun h => ⟨fun hc => ?_, h⟩, fun h => h.2⟩
-      rw [if_pos hc] at e
+      rw [ite_eq_left hc] at e
       exact ((Pool.take_refuses_iff _ _).mp e).1
 
 /-- Taking a slot keeps the invariant and adds one allocation. -/
@@ -636,7 +636,7 @@ theorem alloc_within_budget {s : State} (hs : s.Invariant) {size align c : Nat}
           have h6 := Pool.plain_never_retires hok.2.2.1 hok.2.2.2.1
           have h7 := hok.2.2.2.2
           rw [hcl] at h7
-          simp only [List.filter_cons, hcl, decide_true, if_true, List.map_cons, List.sum_cons,
+          simp only [List.filter_cons, hcl, decide_true, ite_true, List.map_cons, List.sum_cons,
             List.countP_cons, h3, Nat.add_mul, Nat.one_mul]
           omega
         · simpa [List.filter_cons, List.countP_cons, hcl] using h3
@@ -669,7 +669,7 @@ theorem Slab.free_none {sl : Slab} {o : Nat} (h : sl.free o = none) :
   obtain ⟨i, g, hg, rfl⟩ := mem_spansFrom.mp hsp
   obtain ⟨pool, hp⟩ := (Pool.release_accepts_iff sl.pool i).mpr ⟨g, hg⟩
   unfold Slab.free at h
-  rw [if_pos ⟨Nat.le_add_right .., by simp⟩] at h
+  rw [ite_eq_left ⟨Nat.le_add_right .., by simp⟩] at h
   simp only [Nat.add_sub_cancel_left, Nat.mul_div_cancel _ (classSize_pos sl.cls), hp] at h
   cases h
 
@@ -754,7 +754,7 @@ theorem free_spec {s : State} (hs : s.Invariant) (o : Nat) :
     by_cases hd : pool.liveCount = 0 ∧ s.config.reserved sl.cls < s.slabCount sl.cls
     · obtain ⟨tree, e', g1, g2, g3⟩ := give hblocks
       have hfree : free s o = .ok { s with tree, slabs := others } := by
-        unfold free; simp only [e, hd, and_self, if_true, e']
+        unfold free; simp only [e, hd, and_self, ite_true, e']
       rw [hfree]
       refine ⟨⟨hv, g1, g2, g3, hoth, fun c hc => ?_⟩, rfl, ⟨o, classSize sl.cls⟩, rfl, ?_⟩
       · have h1 := hr c hc
@@ -767,7 +767,7 @@ theorem free_spec {s : State} (hs : s.Invariant) (o : Nat) :
       · rw [spans_eq_nil hd.1] at hlive
         simpa [State.live] using hlive
     · have hfree : free s o = .ok { s with slabs := { sl with pool } :: others } := by
-        unfold free; simp only [e, if_neg hd]
+        unfold free; simp only [e, ite_eq_right hd]
       rw [hfree]
       refine ⟨⟨hv, ht, hcfg, by simpa using hblocks, ?_, fun c hc => ?_⟩, rfl,
         ⟨o, classSize sl.cls⟩, rfl, by simpa [State.live] using hlive⟩

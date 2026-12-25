@@ -161,7 +161,7 @@ theorem mark_spec {m₀ m : Mem} {e g b i v : UInt64} {s : State} (r : Repr m₀
   obtain ⟨w1, w2⟩ := slotWord hm1.word (i := i) (by rw [ew]; omega)
   have key : ∀ q, q ≠ b.toNat + i.toNat / 64 →
       m'.read q = (setRec m e g 2 v h hg (by decide)).read q := by
-    intro q hq; simp only [m', mark, flipSlot, Mem.read_set]; rw [if_neg (by omega)]
+    intro q hq; simp only [m', mark, flipSlot, Mem.read_set]; rw [ite_eq_right (by omega)]
   have hsz : m'.size = m₀.size := by
     have := s1.size.trans rl.low.size
     simpa [m', mark, flipSlot] using this
@@ -194,7 +194,7 @@ theorem mark_spec {m₀ m : Mem} {e g b i v : UInt64} {s : State} (r : Repr m₀
     obtain ⟨p1, p2, p3⟩ := r.space.block_pages hx
     obtain ⟨q1, q2, q3⟩ := r.space.block_pages hsx
     refine ⟨fun f hf => ?_, fun q h1 h2 => ?_⟩
-    · rw [ep _ (by omega) f (by omega), if_neg (by omega), rl.page _ f hf]
+    · rw [ep _ (by omega) f (by omega), ite_eq_right (by omega), rl.page _ f hf]
     · have hbase' : e.toNat + 2561 + 5 * (e.toNat / 2) ≤ q := by unfold bitsOf at h1; omega
       rw [key q ?_, s4 q hbase', rl.bits q hbase']
       intro hq
@@ -209,20 +209,21 @@ theorem mark_spec {m₀ m : Mem} {e g b i v : UInt64} {s : State} (r : Repr m₀
     refine ⟨?_, ?_, ?_, ?_⟩
     · rw [sm'.page]
       show (recOf m' e.toNat (pageAt m₀ sl.block.offset) 0).toNat = _
-      rw [ep _ hpg.1 0 (by decide), if_neg (by simp), rl.page _ 0 (by decide)]; exact ha.offset
+      rw [ep _ hpg.1 0 (by decide), ite_eq_right (by simp),
+        rl.page _ 0 (by decide)]; exact ha.offset
     · rw [sm'.page]
       show (recOf m' e.toNat (pageAt m₀ sl.block.offset) 1).toNat = _
-      rw [ep _ hpg.1 1 (by decide), if_neg (by simp), rl.page _ 1 (by decide)]; exact ha.cls
+      rw [ep _ hpg.1 1 (by decide), ite_eq_right (by simp), rl.page _ 1 (by decide)]; exact ha.cls
     · rw [sm'.page]
       show (recOf m' e.toNat (pageAt m₀ sl.block.offset) 2).toNat = _
-      rw [ep _ hpg.1 2 (by decide), if_pos ⟨eg.symm, rfl⟩]; exact hv
+      rw [ep _ hpg.1 2 (by decide), ite_eq_left ⟨eg.symm, rfl⟩]; exact hv
     · rw [sm'.page, eb']
       show Slots m' (bitsOf m₀ e.toNat (pageAt m₀ sl.block.offset)) _ _
       rw [← eg, ← eb]
       simp only [List.length_set]
       rw [← ew]
       exact hflip
-  · rw [nextOf, ep g' hg' 4 (by decide), if_neg (by simp), nextOf]
-  · rw [prevOf, ep g' hg' 3 (by decide), if_neg (by simp), prevOf]
+  · rw [nextOf, ep g' hg' 4 (by decide), ite_eq_right (by simp), nextOf]
+  · rw [prevOf, ep g' hg' 3 (by decide), ite_eq_right (by simp), prevOf]
 
 end Cada.Core.Heap

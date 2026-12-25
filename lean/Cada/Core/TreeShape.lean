@@ -191,16 +191,16 @@ theorem Focus.update {i l x t j k y s c} (h : Focus m₀ i l x t j k y s c)
     have := h.level; have := h.range; have := Nat.two_pow_pos (k + m₀)
     have e : l + 1 + m₀ - 1 = l + m₀ := by omega
     unfold Tree.update
-    rw [if_neg (by simp; omega)]
+    rw [ite_eq_right (by simp; omega)]
     simp only [e]
-    rw [if_pos (by omega), ih, Option.map_map]; rfl
+    rw [ite_eq_left (by omega), ih, Option.map_map]; rfl
   | @upper i l x b j k y s c a h ih =>
     have := h.level; have := h.range
     have e : l + 1 + m₀ - 1 = l + m₀ := by omega
     unfold Tree.update
-    rw [if_neg (by simp; omega)]
+    rw [ite_eq_right (by simp; omega)]
     simp only [e]
-    rw [if_neg (by omega), ih, Option.map_map]; rfl
+    rw [ite_eq_right (by omega), ih, Option.map_map]; rfl
 
 /-- Where the specification updates a tree, there is a node. -/
 theorem Focus.of_update {f : Tree → Option Tree} {b : Block} (t : Tree) :

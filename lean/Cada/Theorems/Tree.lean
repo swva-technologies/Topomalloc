@@ -218,7 +218,7 @@ theorem update_lower {target : Block} {f : Tree → Option Tree} {m base o : Nat
   have hlt : target.offset < base + 2 ^ (o - 1) := by
     have := Nat.two_pow_pos target.order
     unfold Within at hw; omega
-  rw [update, if_neg (by unfold Within at hw; omega)]
+  rw [update, ite_eq_right (by unfold Within at hw; omega)]
   simp [hlt]
 
 /-- Descending past a node towards a block of its upper half. -/
@@ -227,7 +227,7 @@ theorem update_upper {target : Block} {f : Tree → Option Tree} {m base o : Nat
     (node l u).update target f base o =
       (u.update target f (base + 2 ^ (o - 1)) (o - 1)).map (node l ·) := by
   have hge : ¬ target.offset < base + 2 ^ (o - 1) := by unfold Within at hw; omega
-  rw [update, if_neg (by unfold Within at hw; omega)]
+  rw [update, ite_eq_right (by unfold Within at hw; omega)]
   simp [hge]
 
 /-- Only a block inside the tree can be updated. -/
@@ -434,7 +434,7 @@ theorem available_found {m : Nat} {b : Block} (t : Tree) : ∀ {base o : Nat}, t
     rcases Nat.lt_or_ge b.order o with hlt | hge
     · simp only [liveBlocks, List.mem_append] at h3
       unfold region
-      rw [if_neg (by omega)]
+      rw [ite_eq_right (by omega)]
       rcases aligned_in_half hd hb hlt with hh | hh
       · rcases ihl hl hdl hb h1 hh (fun x hx => h3 x (Or.inl hx)) with
           ⟨f, hf, hk⟩ | ⟨r, v, hr, hle⟩
@@ -462,7 +462,7 @@ theorem available_found {m : Nat} {b : Block} (t : Tree) : ∀ {base o : Nat}, t
         unfold Within at hw
         omega
       unfold region
-      rw [if_pos ho', if_pos ((isFree_iff _ base o).mpr hnil)]
+      rw [ite_eq_left ho', ite_eq_left ((isFree_iff _ base o).mpr hnil)]
       exact ⟨_, _, rfl, h1⟩
 
 /-! ## Merging a region step by step -/
@@ -589,7 +589,7 @@ theorem room {m k : Nat} (t : Tree) : ∀ {base o : Nat}, t.WellFormed m o → 2
     · simp only [liveBlocks, bytes_append] at hlt
       simp only [liveBlocks, List.mem_append] at hall
       unfold region
-      rw [if_neg (by omega)]
+      rw [ite_eq_right (by omega)]
       rcases Nat.lt_or_ge (bytes (l.liveBlocks base (o - 1))) (2 ^ (o - 1)) with hb | hb
       · rcases ihl hl hdl (by omega) (fun x hx => hall x (Or.inl hx)) hb with ⟨f, hf, h⟩ | h
         · exact Or.inl ⟨f, by simp [freeBlocks, hf], h⟩
@@ -609,7 +609,7 @@ theorem room {m k : Nat} (t : Tree) : ∀ {base o : Nat}, t.WellFormed m o → 2
         · have := (live_within l hl hdl x hx).2.2.2.2; omega
         · have := (live_within u hu hdu x hx).2.2.2.2; omega
       unfold region
-      rw [if_pos hoe, if_pos ((isFree_iff _ base o).mpr hnil)]
+      rw [ite_eq_left hoe, ite_eq_left ((isFree_iff _ base o).mpr hnil)]
       rfl
 
 end BlockTree.Tree

@@ -50,7 +50,7 @@ theorem Repr.head_slab {m : Mem} {e c : Nat} {s : State} (r : Repr m e s) (hc : 
     have hx : x ∈ s.slabs := by rw [e1]; simp
     refine .inr ⟨pre, x, post, e1, hpre, e2, e3, ?_, ?_, e4⟩
     all_goals
-      rw [e1, pagesIn_split, hpre, if_pos ⟨e2, e3⟩] at hl
+      rw [e1, pagesIn_split, hpre, ite_eq_left ⟨e2, e3⟩] at hl
       obtain ⟨h3, h4, _⟩ := hl
       rw [h3]
       try exact h4
@@ -215,12 +215,12 @@ theorem holdSlot_spec {m : Mem} {e c g n b i v : UInt64} {s : State} (r : Repr m
   -- where the slab is in its class's list
   have hold : pagesIn m s.slabs c.toNat =
       pagesIn m pre c.toNat ++ g.toNat :: pagesIn m post c.toNat := by
-    rw [h1, pagesIn_split, if_pos ⟨h3, h4⟩, ← eg]; rfl
+    rw [h1, pagesIn_split, ite_eq_left ⟨h3, h4⟩, ← eg]; rfl
   have others : ∀ c', c' ≠ c.toNat → pagesIn m slabs c' = pagesIn m s.slabs c' := by
     intro c' hne
     simp only [slabs]
-    rw [h1, pagesIn_split, pagesIn_split, if_neg (fun h => hne (h.1.symm.trans h3)),
-      if_neg (fun h => hne (h.1.symm.trans h3))]
+    rw [h1, pagesIn_split, pagesIn_split, ite_eq_right (fun h => hne (h.1.symm.trans h3)),
+      ite_eq_right (fun h => hne (h.1.symm.trans h3))]
   simp only [m', holdSlot]
   split
   next hvn =>
@@ -235,16 +235,16 @@ theorem holdSlot_spec {m : Mem} {e c g n b i v : UInt64} {s : State} (r : Repr m
       by_cases ec : c' = c.toNat
       · subst ec
         simp only [slabs] at hx
-        rw [pagesIn_split, if_neg (by simp only; omega)] at hx
+        rw [pagesIn_split, ite_eq_right (by simp only; omega)] at hx
         refine hb512 _ hc' x ?_
         rw [hold]; simp at hx ⊢; rcases hx with hx | hx <;> simp [hx]
       · rw [others c' ec] at hx; exact hb512 c' hc' x hx
     · refine hL.congr fun c' hc' => ?_
       by_cases ec : c' = c.toNat
       · subst ec
-        simp only [slabs, if_true]
-        rw [pagesIn_split, if_neg (by simp only; omega)]; rfl
-      · rw [if_neg ec]; exact others c' ec
+        simp only [slabs, ite_true]
+        rw [pagesIn_split, ite_eq_right (by simp only; omega)]; rfl
+      · rw [ite_eq_right ec]; exact others c' ec
   next hvn =>
     have hvn : v.toNat ≠ n.toNat := fun h => hvn (UInt64.toNat_inj.mp h)
     obtain ⟨k1, k2⟩ := mark_spec r (.refl m e.toNat) hsl hs hg hi eg eb hlt
@@ -254,7 +254,8 @@ theorem holdSlot_spec {m : Mem} {e c g n b i v : UInt64} {s : State} (r : Repr m
       by_cases ec : c' = c.toNat
       · subst ec
         simp only [slabs]
-        rw [h1, pagesIn_split, pagesIn_split, if_pos ⟨h3, by simp only; omega⟩, if_pos ⟨h3, h4⟩]
+        rw [h1, pagesIn_split, pagesIn_split, ite_eq_left ⟨h3, by simp only; omega⟩,
+          ite_eq_left ⟨h3, h4⟩]
       · exact others c' ec
     refine ⟨r.remark hper hper' rfl hinv k1 (k2.links hl) (k2.lists ?_ ?_), k1.row⟩
     · intro c' hc' x hx
@@ -278,7 +279,7 @@ def takeFirst (m : Mem) (e c : UInt64) (h : ∃ s, Repr m e.toNat s) (hc : c.toN
     · exact absurd h0 hh
     · have hsl : sl ∈ s.slabs := by rw [h1]; simp
       have := (r.slab_slots hsl (g := g) (c := c) (eg.trans h5) h3.symm).2.2.1
-      exact ⟨sl.pool, by simpa only [w, n, b, getRow_eq] using this, h4⟩
+      exact ⟨sl.pool, by simp only [w, n, b, getRow_eq]; exact this, h4⟩
   have hsz : b.toNat + w.toNat ≤ m.size := hw.elim fun _ k => k.1.size
   have hwd : b.toNat + w.toNat < 2 ^ 64 := hw.elim fun _ k => k.1.word
   let i := firstSlot m b w 0 hsz hwd

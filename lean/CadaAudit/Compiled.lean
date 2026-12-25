@@ -88,7 +88,7 @@ def plantedCount (x : UInt64) : Nat := x.toNat
 -- The audit refuses each planted function, so it can refuse.
 run_cmd do
   let env ← getEnv
-  let mut refused := 0
+  let mut refused : Nat := 0
   for f in [``plantedCell, ``plantedShare, ``plantedPeek, ``plantedCount] do
     let some (.fdecl (body := b) ..) := findEnvDecl env f
       | throwError m!"{f} was not compiled"
@@ -110,7 +110,7 @@ run_cmd do
   let core : NameSet := decls.foldl (fun s d => s.insert d.name) {}
   let allowed := fun f : Name => core.contains f || wordOperations.contains f
   let mut violations : Array String := #[]
-  let mut bodies := 0
+  let mut bodies : Nat := 0
   for d in decls do
     match d with
     | .fdecl (xs := xs) (body := b) .. =>

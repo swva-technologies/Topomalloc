@@ -114,8 +114,8 @@ decreasing_by
 @[simp] theorem refresh_size (m : Mem) (a j k l : UInt64) (h : Room m a.toNat l.toNat)
     (hj : InTree j.toNat k.toNat l.toNat) : (refresh m a j k l h hj).size = m.size := by
   induction m, j, k, h, hj using refresh.induct (a := a) (l := l) with
-  | case1 m j k h hj hk _ _ _ _ _ _ ih => rw [refresh, dif_pos hk, ih, Mem.size_set]
-  | case2 m j k h hj hk => rw [refresh, dif_neg hk]
+  | case1 m j k h hj hk _ _ _ _ _ _ ih => rw [refresh, dite_eq_left hk, ih, Mem.size_set]
+  | case2 m j k h hj hk => rw [refresh, dite_eq_right hk]
 
 /-- `refresh` finishes the replacement of a node's tree. -/
 theorem refresh_spec {m₀ x : Nat} {t : Tree} {m0 : Mem} (m : Mem) (a j k l : UInt64)
@@ -130,7 +130,7 @@ theorem refresh_spec {m₀ x : Nat} {t : Tree} {m0 : Mem} (m : Mem) (a j k l : U
     intro y s s' c hf ho hs
     have hk' : k.toNat < l.toNat := hk
     obtain ⟨y', u, v, c', hf', hc⟩ := hf.parent hk'
-    rw [refresh, dif_pos hk]
+    rw [refresh, dite_eq_left hk]
     have hpar := hf'.holds hm
     obtain ⟨-, -, hu1, hv1⟩ := hpar
     rw [Nat.add_sub_cancel] at hu1 hv1
@@ -168,21 +168,21 @@ theorem refresh_spec {m₀ x : Nat} {t : Tree} {m0 : Mem} (m : Mem) (a j k l : U
     refine ih hf'' ?_ ?_
     · refine ⟨by rw [Mem.size_set]; exact ho.1, fun q hq => ?_⟩
       rw [hu.1, hu.2.1] at hq
-      rw [rd, if_neg (hq _ (.self ..))]
+      rw [rd, ite_eq_right (hq _ (.self ..))]
       refine ho.2 q fun i hi => hq i (.half ?_)
       rcases hc with ⟨e, _⟩ | ⟨e, _⟩
       · exact .inl (by rw [← e]; exact hi)
       · exact .inr (by rw [← e]; exact hi)
     · rw [hu.1, hu.2.1]
-      refine ⟨by rw [rd, if_pos rfl], by omega, ?_, ?_⟩
+      refine ⟨by rw [rd, ite_eq_left rfl], by omega, ?_, ?_⟩
       · rw [Nat.add_sub_cancel]
         refine hu'.frame fun i hi => ?_
-        rw [rd, if_neg]; intro e
+        rw [rd, ite_eq_right]; intro e
         obtain rfl : i = j.toNat / 2 := by omega
         exact (Under.not_half hpos).1 hi
       · rw [Nat.add_sub_cancel]
         refine hv'.frame fun i hi => ?_
-        rw [rd, if_neg]; intro e
+        rw [rd, ite_eq_right]; intro e
         obtain rfl : i = j.toNat / 2 := by omega
         exact (Under.not_half hpos).2 hi
   | case2 m j k h hj hk =>
@@ -190,7 +190,7 @@ theorem refresh_spec {m₀ x : Nat} {t : Tree} {m0 : Mem} (m : Mem) (a j k l : U
     have hk' : ¬ k.toNat < l.toNat := hk
     have hl := hf.level
     have ek : k.toNat = l.toNat := by omega
-    rw [refresh, dif_neg hk]
+    rw [refresh, dite_eq_right hk]
     have ej := hf.index
     rw [ek, Nat.sub_self, Nat.pow_zero, Nat.div_one] at ej
     rw [ek, ej] at hs ho hf
@@ -284,29 +284,29 @@ theorem edit_spec {m₀ : Nat} {s : Tree} {b : Block} (m : Mem) (a j k l kind : 
       rcases hc with rfl | rfl <;> exact hs.2
     have hb' : Blank (m.set (a + j) w (by omega)) a.toNat j.toNat k.toNat := by
       intro d hd0 hd i hi
-      rw [Mem.read_set, h0.1, if_neg, hbl d hd0 hd i hi]
+      rw [Mem.read_set, h0.1, ite_eq_right, hbl d hd0 hd i hi]
       intro e
       obtain rfl : i = j.toNat := by omega
       have := Nat.div_lt_self hj0 (Nat.one_lt_two_pow (by omega : d ≠ 0)); omega
-    refine ⟨?_, by simp, fun q hq => by rw [Mem.read_set, h0.1, if_neg (hq _ (.self ..))]⟩
-    rcases hc' with rfl | rfl <;> exact ⟨by rw [Mem.read_set, h0.1, if_pos rfl, hw], hb'⟩
+    refine ⟨?_, by simp, fun q hq => by rw [Mem.read_set, h0.1, ite_eq_right (hq _ (.self ..))]⟩
+    rcases hc' with rfl | rfl <;> exact ⟨by rw [Mem.read_set, h0.1, ite_eq_left rfl, hw], hb'⟩
   have n10 : ¬ (1 : UInt64) = 0 := by decide
   have n20 : ¬ (2 : UInt64) = 0 := by decide
   have n21 : ¬ (2 : UInt64) = 1 := by decide
   unfold stepOf
   by_cases k0 : kind = 0
-  · simp only [k0, if_true, fits, edit, Mem.get_eq, h0.1, hw, tag_eq hl]
+  · simp only [k0, ite_true, fits, edit, Mem.get_eq, h0.1, hw, tag_eq hl]
     cases s with
     | free => exact ⟨rfl, leaf _ .live _ hs (.inl rfl) (.inr rfl) rfl⟩
     | live => rfl
     | node u v => rfl
   by_cases k1 : kind = 1
-  · simp only [k1, n10, if_true, if_false, fits, edit, Mem.get_eq, h0.1, hw, tag_eq hl]
+  · simp only [k1, n10, ite_true, ite_false, fits, edit, Mem.get_eq, h0.1, hw, tag_eq hl]
     cases s with
     | free =>
       simp only [Step.apply]
       by_cases hk : k = 0
-      · rw [if_neg (by rw [hk] at hb; simp at hb; omega)]; simp [hk]
+      · rw [ite_eq_right (by rw [hk] at hb; simp at hb; omega)]; simp [hk]
       · have hk0 : 0 < k.toNat := by
           rcases Nat.eq_zero_or_pos k.toNat with e | e
           · exact absurd (UInt64.toNat_inj.mp (by simpa using e)) hk
@@ -316,12 +316,12 @@ theorem edit_spec {m₀ : Nat} {s : Tree} {b : Block} (m : Mem) (a j k l kind : 
           rw [UInt64.toNat_sub_of_le _ _ (by rw [UInt64.le_iff_toNat_le]; simp; omega)]; rfl
         have ew : freeWord (k - 1) = nodeWord (k.toNat - 1) .free := by
           rw [nodeWord, ← ek1]; simp
-        rw [if_pos (by omega)]
-        simp only [hk, dif_neg, not_false_eq_true]
+        rw [ite_eq_left (by omega)]
+        simp only [hk, dite_eq_right, not_false_eq_true]
         refine ⟨by simp [treeTag, hk], ⟨?_, hk0, ⟨?_, ?_⟩, ⟨?_, ?_⟩⟩, by simp, fun q hq => ?_⟩
-        · simp only [Mem.read_set, h0.1, if_pos, nodeWord, ek]; rw [← ek1]; simp
+        · simp only [Mem.read_set, h0.1, ite_eq_left, nodeWord, ek]; rw [← ek1]; simp
         · simp only [Mem.read_set, h0.1, hh.1.1, hh.2.1]
-          rw [if_neg (by omega), if_neg (by omega), if_pos trivial, ew]
+          rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_left trivial, ew]
         · intro d hd0 hd i hi
           have hu : Under j.toNat k.toNat i := ⟨d + 1, by omega, by rw [div_two_pow_succ, hi]; omega⟩
           have hn : i ≠ j.toNat ∧ i ≠ 2 * j.toNat ∧ i ≠ 2 * j.toNat + 1 := by
@@ -336,10 +336,10 @@ theorem edit_spec {m₀ : Nat} {s : Tree} {b : Block} (m : Mem) (a j k l kind : 
               omega
             omega
           simp only [Mem.read_set, h0.1, hh.1.1, hh.2.1]
-          rw [if_neg (by omega), if_neg (by omega), if_neg (by omega)]
+          rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)]
           exact hs.2 (d + 1) (by omega) (by omega) i (by rw [div_two_pow_succ, hi]; omega)
         · simp only [Mem.read_set, h0.1, hh.1.1, hh.2.1]
-          rw [if_neg (by omega), if_pos trivial, ew]
+          rw [ite_eq_right (by omega), ite_eq_left trivial, ew]
         · intro d hd0 hd i hi
           have hn : i ≠ j.toNat ∧ i ≠ 2 * j.toNat ∧ i ≠ 2 * j.toNat + 1 := by
             have : 2 * (i / 2 ^ d) ≤ i := by
@@ -349,17 +349,17 @@ theorem edit_spec {m₀ : Nat} {s : Tree} {b : Block} (m : Mem) (a j k l kind : 
               omega
             omega
           simp only [Mem.read_set, h0.1, hh.1.1, hh.2.1]
-          rw [if_neg (by omega), if_neg (by omega), if_neg (by omega)]
+          rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)]
           exact hs.2 (d + 1) (by omega) (by omega) i (by rw [div_two_pow_succ, hi]; omega)
         · have h1 := hq _ (.self ..)
           have h2 := hq (2 * j.toNat) ⟨1, by omega, by omega⟩
           have h3 := hq (2 * j.toNat + 1) ⟨1, by omega, by omega⟩
           simp only [Mem.read_set, h0.1, hh.1.1, hh.2.1]
-          rw [if_neg h1, if_neg (by omega), if_neg (by omega)]
+          rw [ite_eq_right h1, ite_eq_right (by omega), ite_eq_right (by omega)]
     | live => simp [Step.apply, treeTag]
     | node u v => simp [Step.apply, treeTag]
   by_cases k2 : kind = 2
-  · simp only [k2, n20, n21, if_true, if_false, fits, edit, Mem.get_eq, h0.1, hw, tag_eq hl]
+  · simp only [k2, n20, n21, ite_true, ite_false, fits, edit, Mem.get_eq, h0.1, hw, tag_eq hl]
     cases s with
     | free => by_cases hk : k = 0 <;> simp [Step.apply, treeTag, hk]
     | live => by_cases hk : k = 0 <;> simp [Step.apply, treeTag, hk]
@@ -368,7 +368,7 @@ theorem edit_spec {m₀ : Nat} {s : Tree} {b : Block} (m : Mem) (a j k l kind : 
       have hk : k ≠ 0 := by rintro rfl; simp at hk0
       have hh := hj.halfAddrs h hk
       have hl' : k.toNat - 1 ≤ 30 := by omega
-      simp only [hk, dif_neg, not_false_eq_true, hh.1.1, hh.2.1, hu.top, hv.top, tag_eq hl']
+      simp only [hk, dite_eq_right, not_false_eq_true, hh.1.1, hh.2.1, hu.top, hv.top, tag_eq hl']
       cases u with
       | live => simp [Step.apply, treeTag]
       | node _ _ => simp [Step.apply, treeTag]
@@ -384,7 +384,7 @@ theorem edit_spec {m₀ : Nat} {s : Tree} {b : Block} (m : Mem) (a j k l kind : 
             have h1 : i ≠ j.toNat := by
               rintro rfl
               have := Nat.div_lt_self hj0 (Nat.one_lt_two_pow (by omega : d ≠ 0)); omega
-            rw [if_neg (by omega)]
+            rw [ite_eq_right (by omega)]
             split
             · rfl
             split
@@ -400,8 +400,8 @@ theorem edit_spec {m₀ : Nat} {s : Tree} {b : Block} (m : Mem) (a j k l kind : 
             have h2 := hq (2 * j.toNat) ⟨1, by omega, by omega⟩
             have h3 := hq (2 * j.toNat + 1) ⟨1, by omega, by omega⟩
             simp only [Mem.read_set, h0.1, hh.1.1, hh.2.1]
-            rw [if_neg h1, if_neg (by omega), if_neg (by omega)]
-  · simp only [k0, k1, k2, if_false, fits, edit, Mem.get_eq, h0.1, hw, tag_eq hl]
+            rw [ite_eq_right h1, ite_eq_right (by omega), ite_eq_right (by omega)]
+  · simp only [k0, k1, k2, ite_false, fits, edit, Mem.get_eq, h0.1, hw, tag_eq hl]
     cases s with
     | free => rfl
     | node u v => rfl

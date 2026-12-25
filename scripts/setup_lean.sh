@@ -28,7 +28,7 @@ TOOLCHAIN_FILE="${ROOT_DIR}/lean-toolchain"
 
 [ -f "${TOOLCHAIN_FILE}" ] || { echo "error: ${TOOLCHAIN_FILE} not found" >&2; exit 1; }
 TOOLCHAIN="$(tr -d '\n\r' < "${TOOLCHAIN_FILE}")"
-# "leanprover/lean4:v4.28.0" -> org=leanprover repo=lean4 tag=v4.28.0
+# "leanprover/lean4:v4.37.1" -> org=leanprover repo=lean4 tag=v4.37.1
 TOOLCHAIN_ORG="${TOOLCHAIN%%/*}"
 TOOLCHAIN_REPO="${TOOLCHAIN#*/}"; TOOLCHAIN_REPO="${TOOLCHAIN_REPO%%:*}"
 TOOLCHAIN_TAG="${TOOLCHAIN##*:}"
@@ -39,9 +39,9 @@ TOOLCHAIN_DIR="${ELAN_HOME_DIR}/toolchains/${TOOLCHAIN_DIR_NAME}"
 ELAN_BIN_DIR="${ELAN_HOME_DIR}/bin"
 
 # Pinned SHA-256 of the Lean toolchain tarballs (update together with the version
-# in `lean-toolchain`). Values for v4.28.0 (must match seLe4n's pin, D3).
-SHA_ZST_X86="ceb3a3f844f7aebf63245e2b51c28d5b0ed38942c19f93cf3febd520302160bd"
-SHA_ZST_ARM="c865801261c747d4f15d08beca9abc20aca907904abbb284de25a37f4b4558bc"
+# in `lean-toolchain`). Values for v4.37.1 (must match seLe4n's pin, D3).
+SHA_ZST_X86="dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1"
+SHA_ZST_ARM="58a922df91f3ffb084639f0cacc2cf370716c520a41d26c2a4da7e22fc31078f"
 
 case "$(uname -m)" in
   x86_64|amd64)  ARCH_SUFFIX="";          EXPECTED_SHA="${SHA_ZST_X86}" ;;

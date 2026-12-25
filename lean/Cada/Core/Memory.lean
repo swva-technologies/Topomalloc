@@ -47,18 +47,20 @@ def set (m : Mem) (i v : UInt64) (h : i.toNat < m.size) : Mem := ⟨m.words.set 
 @[simp] theorem get_eq (m : Mem) (i : UInt64) (h : i.toNat < m.size) :
     m.get i h = m.read i.toNat := by
   have h' : i.toNat < m.words.size := h
-  simp [get, read, Array.getD, h']
+  unfold get read
+  rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem h']; rfl
 
 @[simp] theorem size_set (m : Mem) (i v : UInt64) (h : i.toNat < m.size) :
-    (m.set i v h).size = m.size := by simp [set, size]
+    (m.set i v h).size = m.size := Array.size_set h
 
 @[simp] theorem read_set (m : Mem) (i v : UInt64) (h : i.toNat < m.size) (j : Nat) :
     (m.set i v h).read j = if j = i.toNat then v else m.read j := by
   have h' : i.toNat < m.words.size := h
-  simp only [set, read, Array.getD_eq_getD_getElem?, Array.getElem?_set]
+  show (m.words.set i.toNat v h').getD j 0 = if j = i.toNat then v else m.words.getD j 0
+  rw [Array.getD_eq_getD_getElem?, Array.getElem?_set h', Array.getD_eq_getD_getElem?]
   by_cases e : j = i.toNat
   · subst e; simp
-  · rw [if_neg (fun x => e x.symm), if_neg e]
+  · rw [ite_eq_right (fun x => e x.symm), ite_eq_right e]
 
 end Mem
 

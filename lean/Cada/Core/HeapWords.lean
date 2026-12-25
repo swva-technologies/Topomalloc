@@ -198,14 +198,14 @@ theorem setRow_spec {m : Mem} {e c f : UInt64} (h : Space m e.toNat) (hc : c.toN
   have key : ∀ q, (setRow m e c f v h hc hf).read q =
       if q = e.toNat + 1 + 5 * c.toNat + f.toNat then v else m.read q := by
     intro q; rw [setRow, Mem.read_set, ha]
-  refine ⟨⟨by simp [setRow], fun q _ hq => by rw [key, if_neg (by omega)]⟩, ?_, ?_, ?_⟩
+  refine ⟨⟨by simp [setRow], fun q _ hq => by rw [key, ite_eq_right (by omega)]⟩, ?_, ?_, ?_⟩
   · intro c' f' hc' hf'
     rw [rowOf, key]
     by_cases hx : c' = c.toNat ∧ f' = f.toNat
-    · rw [if_pos hx, if_pos (by omega)]
-    · rw [if_neg hx, if_neg (by omega), rowOf]
-  · intro g f'; rw [recOf, key, if_neg (by omega), recOf]
-  · intro q hq; rw [key, if_neg (by omega)]
+    · rw [ite_eq_left hx, ite_eq_left (by omega)]
+    · rw [ite_eq_right hx, ite_eq_right (by omega), rowOf]
+  · intro g f'; rw [recOf, key, ite_eq_right (by omega), recOf]
+  · intro q hq; rw [key, ite_eq_right (by omega)]
 
 /-- What a store to a word of a page does. -/
 theorem setRec_spec {m : Mem} {e g f : UInt64} (h : Space m e.toNat) (hg : g.toNat < e.toNat / 2)
@@ -220,14 +220,14 @@ theorem setRec_spec {m : Mem} {e g f : UInt64} (h : Space m e.toNat) (hg : g.toN
   have key : ∀ q, (setRec m e g f v h hg hf).read q =
       if q = e.toNat + 2561 + 5 * g.toNat + f.toNat then v else m.read q := by
     intro q; rw [setRec, Mem.read_set, ha]
-  refine ⟨⟨by simp [setRec], fun q _ hq => by rw [key, if_neg (by omega)]⟩, ?_, ?_, ?_⟩
-  · intro c f' hc hf'; rw [rowOf, key, if_neg (by omega), rowOf]
+  refine ⟨⟨by simp [setRec], fun q _ hq => by rw [key, ite_eq_right (by omega)]⟩, ?_, ?_, ?_⟩
+  · intro c f' hc hf'; rw [rowOf, key, ite_eq_right (by omega), rowOf]
   · intro g' f' hf'
     rw [recOf, key]
     by_cases hx : g' = g.toNat ∧ f' = f.toNat
-    · rw [if_pos hx, if_pos (by omega)]
-    · rw [if_neg hx, if_neg (by omega), recOf]
-  · intro q hq; rw [key, if_neg (by omega)]
+    · rw [ite_eq_left hx, ite_eq_left (by omega)]
+    · rw [ite_eq_right hx, ite_eq_right (by omega), recOf]
+  · intro q hq; rw [key, ite_eq_right (by omega)]
 
 /-- The address of the first slot word of page `g`. -/
 @[inline] def slotBase (m : Mem) (e g : UInt64) (h : Space m e.toNat) : UInt64 :=
@@ -264,7 +264,7 @@ theorem pageAt_root {m : Mem} (h : Wf m) {r off : Nat} (hr : r < count m) (hc : 
     pageAt m off = baseOf m r / 2 + (off - offsetOf m r) / 2 ^ minOf m := by
   have hx : ∃ r, r < count m ∧ Contains m r off := ⟨r, hr, hc⟩
   unfold pageAt
-  rw [dif_pos hx, h.contains_unique hx.choose_spec.1 hr hx.choose_spec.2 hc]
+  rw [dite_eq_left hx, h.contains_unique hx.choose_spec.1 hr hx.choose_spec.2 hc]
 
 /-- The page's place in its root is in range. -/
 theorem page_lt {m : Mem} {r off : Nat} (hc : Contains m r off) :
@@ -297,11 +297,11 @@ theorem pageAt_same {m m' : Mem} (sp : SamePlaces m m') (hm : minOf m' = minOf m
     funext r; rw [sp.count]; exact propext (and_congr_right fun hr => hc r off hr)
   by_cases hx : ∃ r, r < count m ∧ Contains m r off
   · have hx' : ∃ r, r < count m' ∧ Contains m' r off := by rw [hp]; exact hx
-    rw [dif_pos hx, dif_pos hx']
+    rw [dite_eq_left hx, dite_eq_left hx']
     have ec : hx'.choose = hx.choose := by congr 1
     have hs := hx.choose_spec.1
     rw [ec, sp.base _ hs, ho _ hs, hm]
-  · rw [dif_neg hx, dif_neg (by rw [hp]; exact hx)]
+  · rw [dite_eq_right hx, dite_eq_right (by rw [hp]; exact hx)]
 
 /-- The page of an offset, found from the table of roots. -/
 @[inline] def pageOf (m : Mem) (h : Wf m) (off : UInt64) : UInt64 :=
@@ -343,7 +343,7 @@ theorem pageOf_eq {m : Mem} {e : Nat} (h : Space m e) (off : UInt64) :
     have hr' : ¬ (findRoot m h.tree off 0).toNat < count m := by
       simpa [count, UInt64.lt_iff_toNat_lt] using hr
     unfold pageAt
-    rw [dif_neg]; · rfl
+    rw [dite_eq_right]; · rfl
     rintro ⟨r, h1, h2⟩
     exact hf.2.2 (by omega) r (by simp) h1 h2
 

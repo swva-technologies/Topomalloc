@@ -62,7 +62,7 @@ theorem bit_gather {m : Mem} (h : Wf m) (r acc : UInt64) (b : Nat) :
   | case1 r acc hr hr' ha ht ih =>
     have := h.few
     have e : (r + 1).toNat = r.toNat + 1 := by rw [UInt64.toNat_add]; simp; omega
-    rw [gather, dif_pos hr, ih, bit_or, e]
+    rw [gather, dite_eq_left hr, ih, bit_or, e]
     simp only [Mem.get_eq, ha.2.2.1, ht.1, Bool.or_eq_true]
     constructor
     · rintro ((h1 | h1) | ⟨s, h1, h2, h3⟩)
@@ -76,7 +76,7 @@ theorem bit_gather {m : Mem} (h : Wf m) (r acc : UInt64) (b : Nat) :
         · exact .inr ⟨s, by omega, h2, h3⟩
   | case2 r acc hr =>
     have hr' : ¬ r.toNat < count m := by simpa [count, UInt64.lt_iff_toNat_lt] using hr
-    rw [gather, dif_neg hr]
+    rw [gather, dite_eq_right hr]
     exact ⟨.inl, fun h' => h'.resolve_right fun ⟨s, h1, h2, _⟩ => by omega⟩
 
 /-- The first root from `r` on whose top word has bit `q`, or the number of
@@ -101,14 +101,14 @@ theorem firstWith_spec {m : Mem} (h : Wf m) {q : UInt64} (hq : q.toNat < 64) (r 
       bit (topOf m s) q.toNat = false := by
   induction r using firstWith.induct (m := m) (h := h) (q := q) with
   | case1 r hr hr' ha ht hc =>
-    rw [firstWith, dif_pos hr, if_pos hc]
+    rw [firstWith, dite_eq_left hr, ite_eq_left hc]
     rw [test_eq hq] at hc
     simp only [Mem.get_eq, ha.2.2.1, ht.1] at hc
     exact ⟨fun _ => hc, fun s h1 h2 => by omega⟩
   | case2 r hr hr' ha ht hc ih =>
     have := h.few
     have e : (r + 1).toNat = r.toNat + 1 := by rw [UInt64.toNat_add]; simp; omega
-    rw [firstWith, dif_pos hr, if_neg hc]
+    rw [firstWith, dite_eq_left hr, ite_eq_right hc]
     rw [test_eq hq] at hc
     simp only [Mem.get_eq, ha.2.2.1, ht.1, Bool.not_eq_true] at hc
     refine ⟨ih.1, fun s h1 h2 h3 => ?_⟩
@@ -117,7 +117,7 @@ theorem firstWith_spec {m : Mem} (h : Wf m) {q : UInt64} (hq : q.toNat < 64) (r 
     · exact ih.2 s (by omega) h2 h3
   | case3 r hr =>
     have hr' : ¬ r.toNat < count m := by simpa [count, UInt64.lt_iff_toNat_lt] using hr
-    rw [firstWith, dif_neg hr]
+    rw [firstWith, dite_eq_right hr]
     exact ⟨fun h' => absurd h' hr', fun s h1 h2 => by omega⟩
 
 /-! ## Down one tree -/
@@ -204,7 +204,7 @@ theorem mergeDown_spec {m : Mem} (hs : 4 ≤ m.size) (a j k l x mn : UInt64)
       obtain rfl := isFree_not_live hf.1 (by rw [hc.1]; decide)
       obtain rfl := isFree_not_live hf.2 (by rw [hc.2]; decide)
       refine ⟨x, k + mn, ?_, ?_⟩
-      · rw [mergeDown, dif_pos hk, if_pos]
+      · rw [mergeDown, dite_eq_left hk, ite_eq_left]
         simp only [Mem.get_eq, hh.1.1, hh.2.1, hv.top, hw.top, tag_eq hl']; exact hc
       · simp only [Tree.firstMerge]; rw [UInt64.toNat_add]; congr 2; omega
   | case2 j k x hj hk hk' hh hh' hc hc2 ih =>
@@ -224,7 +224,7 @@ theorem mergeDown_spec {m : Mem} (hs : 4 ≤ m.size) (a j k l x mn : UInt64)
         (by rw [pred_toNat hk']; have := Nat.two_pow_pos (k.toNat - 1 + mn.toNat); omega)
       rw [pred_toNat hk', show k.toNat - 1 + mn.toNat = k.toNat + mn.toNat - 1 by omega] at e2
       refine ⟨y, o, ?_, ?_⟩
-      · rw [mergeDown, dif_pos hk, if_neg hc, if_pos, e1]
+      · rw [mergeDown, dite_eq_left hk, ite_eq_right hc, ite_eq_left, e1]
         simp only [Mem.get_eq, hh.1.1, hv.top, tag_eq hl']; exact hc2
       · cases v with
         | free => simp [treeTag] at hc2
@@ -253,7 +253,7 @@ theorem mergeDown_spec {m : Mem} (hs : 4 ≤ m.size) (a j k l x mn : UInt64)
         hf.2 hw3 (by rw [pred_toNat hk']; omega) (by rw [pred_toNat hk', hu.1]; omega)
       rw [pred_toNat hk', hu.1, show k.toNat - 1 + mn.toNat = k.toNat + mn.toNat - 1 by omega] at e2
       refine ⟨y, o, ?_, ?_⟩
-      · rw [mergeDown, dif_pos hk, if_neg hc, if_neg hc2, e1]
+      · rw [mergeDown, dite_eq_left hk, ite_eq_right hc, ite_eq_right hc2, e1]
       · cases w with
         | free => simp [treeTag] at hw3
         | live => simp [treeTag] at hw3
@@ -317,10 +317,11 @@ theorem region_isSome {t mn : Nat} (s : Tree) : ∀ {x k : Nat}, s.WellFormed 0 
     intro x k hw
     by_cases h : k = t
     · subst h
-      rw [hasRegion_top hw, Tree.region, if_pos rfl]
+      rw [hasRegion_top hw, Tree.region, ite_eq_left rfl]
       cases (Tree.node u v).isFree <;> rfl
     · have h0 := hw.1
-      rw [Tree.region, if_neg (by omega), show k + mn - 1 = k - 1 + mn by omega, Option.isSome_or,
+      rw [Tree.region, ite_eq_right (by omega), show k + mn - 1 = k - 1 + mn by omega,
+        Option.isSome_or,
         hu hw.2.1, hv hw.2.2]
       simp [hasRegion, Ne.symm h]
 
@@ -352,7 +353,7 @@ theorem descend_free {m : Mem} (hs : 4 ≤ m.size) (a j k l x mn t kind : UInt64
         (by rw [pred_toNat hk']; have := Nat.two_pow_pos (k.toNat - 1 + mn.toNat); omega)
       rw [pred_toNat hk'] at e2
       refine ⟨y, o, ?_, by rw [firstFree_node hk', e2, Option.some_or]⟩
-      rw [descend, dif_pos hk, if_pos, e1]
+      rw [descend, dite_eq_left hk, ite_eq_left, e1]
       rw [test_eq (by omega)]
       simp only [Mem.get_eq, hh.1.1, hv.top, (bit_nodeWord v hl' hv.fits _ ht).1]; exact hc
   | case2 j k x hj hk hk' hh hh' hc ih =>
@@ -378,7 +379,7 @@ theorem descend_free {m : Mem} (hs : 4 ≤ m.size) (a j k l x mn t kind : UInt64
       have hn : firstFree v x.toNat (k.toNat - 1) t.toNat mn.toNat = none := by
         rw [← Option.not_isSome_iff_eq_none, firstFree_isSome v hv.fits, hc]; decide
       refine ⟨y, o, ?_, by rw [firstFree_node hk', hn, Option.none_or, e2]⟩
-      rw [descend, dif_pos hk, if_neg hc', e1]
+      rw [descend, dite_eq_left hk, ite_eq_right hc', e1]
   | case3 j k x hj hk => exact absurd (by assumption) hkind
   | case4 j k x hj hk _ =>
     intro s hm hf hl hx
@@ -387,7 +388,7 @@ theorem descend_free {m : Mem} (hs : 4 ≤ m.size) (a j k l x mn t kind : UInt64
     have e : t.toNat = k.toNat := by omega
     rw [e] at hf
     obtain rfl := firstFree_top hm.fits hf
-    refine ⟨x, k + mn, by rw [descend, dif_neg hk, if_neg hkind], ?_⟩
+    refine ⟨x, k + mn, by rw [descend, dite_eq_right hk, ite_eq_right hkind], ?_⟩
     have eo : (k + mn).toNat = k.toNat + mn.toNat := by rw [UInt64.toNat_add]; omega
     simp [firstFree, Tree.freeBlocks, e, eo]
 
@@ -425,10 +426,10 @@ theorem descend_region {m : Mem} (hs : 4 ≤ m.size) (a j k l x mn q t : UInt64)
         (by rw [pred_toNat hk']; have := Nat.two_pow_pos (k.toNat - 1 + mn.toNat); omega)
       rw [pred_toNat hk'] at e2
       refine ⟨y, o, r, z, ?_, ?_, e3⟩
-      · rw [descend, dif_pos hk, if_pos, e1]
+      · rw [descend, dite_eq_left hk, ite_eq_left, e1]
         rw [test_eq (by omega), hq]
         simp only [Mem.get_eq, hh.1.1, hv.top, (bit_nodeWord v hl' hv.fits _ ht).2]; exact hc
-      · rw [Tree.region, if_neg (by omega),
+      · rw [Tree.region, ite_eq_right (by omega),
           show k.toNat + mn.toNat - 1 = k.toNat - 1 + mn.toNat by omega, e2, Option.some_or]
   | case2 j k x hj hk hk' hh hh' hc ih =>
     intro s hm hf hn hl hx
@@ -456,8 +457,8 @@ theorem descend_region {m : Mem} (hs : 4 ≤ m.size) (a j k l x mn q t : UInt64)
       rw [pred_toNat hk', hu.1] at e2
       have hnone : v.region (t.toNat + mn.toNat) x.toNat (k.toNat - 1 + mn.toNat) = none := by
         rw [← Option.not_isSome_iff_eq_none, region_isSome v hv.fits, hc]; decide
-      refine ⟨y, o, r, z, by rw [descend, dif_pos hk, if_neg hc', e1], ?_, e3⟩
-      rw [Tree.region, if_neg (by omega),
+      refine ⟨y, o, r, z, by rw [descend, dite_eq_left hk, ite_eq_right hc', e1], ?_, e3⟩
+      rw [Tree.region, ite_eq_right (by omega),
         show k.toNat + mn.toNat - 1 = k.toNat - 1 + mn.toNat by omega, hnone, Option.none_or, e2]
   | case3 j k x hj hk =>
     intro s hm hf hn hl hx
@@ -472,9 +473,9 @@ theorem descend_region {m : Mem} (hs : 4 ≤ m.size) (a j k l x mn q t : UInt64)
       simp [hasFree] at hn
     obtain ⟨y, o, e1, e2⟩ := mergeDown_spec hs a j k l x mn h hj hm hf h3 hl hx
     refine ⟨y, o, ⟨x.toNat, k.toNat + mn.toNat⟩, s,
-      by rw [descend, dif_neg hk, if_pos rfl, e1], ?_, e2⟩
+      by rw [descend, dite_eq_right hk, ite_eq_left rfl, e1], ?_, e2⟩
     unfold Tree.region
-    rw [if_pos (by omega), if_pos hf]
+    rw [ite_eq_left (by omega), ite_eq_left hf]
   | case4 j k x hj hk hc => exact absurd rfl hc
 
 /-! ## The plan -/
@@ -559,10 +560,10 @@ theorem planMem_cases {m : Mem} (h : Wf m) (o : UInt64) :
   simp only [Mem.get_eq, UInt64.reduceToNat]
   by_cases h1 : m.read 4 ≤ o
   rotate_left
-  · rw [if_neg h1]
+  · rw [ite_eq_right h1]
     have h1' : ¬ minOf m ≤ o.toNat := h1
     exact .inl ⟨by omega, rfl⟩
-  rw [if_pos h1]
+  rw [ite_eq_left h1]
   have h1' : minOf m ≤ o.toNat := h1
   have et : (o - m.read 4).toNat = o.toNat - minOf m := toNat_sub h1
   refine .inr ⟨o.toNat - minOf m, by omega, ?_⟩
@@ -577,12 +578,12 @@ theorem planMem_cases {m : Mem} (h : Wf m) (o : UInt64) :
       intro s h' b hb
       rw [Bool.eq_false_iff]; intro hf
       have := hasFree_le _ hf; have := lv s h'; omega
-    rw [if_neg h2]
+    rw [ite_eq_right h2]
     refine .inr ⟨none_free, .inr ⟨fun s h' => ?_, rfl⟩⟩
     rw [Bool.eq_false_iff]; intro hf
     have := hasRegion_le _ hf; have := lv s h'; omega
   have h2' : t.toNat ≤ 30 := h2
-  rw [if_pos h2]
+  rw [ite_eq_left h2]
   have bu : ∀ b, bit (gather m h 0 0) b = true ↔ ∃ s < count m, bit (topOf m s) b = true := by
     intro b
     rw [bit_gather]
@@ -605,7 +606,7 @@ theorem planMem_cases {m : Mem} (h : Wf m) (o : UInt64) :
   by_cases h3 : ((u &&& 0x7fffffff) >>> t) <<< t = 0
   rotate_left
   · -- some free block is large enough
-    rw [if_pos h3]
+    rw [ite_eq_left h3]
     unfold planFree
     obtain ⟨l1, l2, l3⟩ := lowest_spec h3
     generalize lowest (((u &&& 0x7fffffff) >>> t) <<< t) = b at l1 l2 l3
@@ -617,7 +618,7 @@ theorem planMem_cases {m : Mem} (h : Wf m) (o : UInt64) :
       rw [f2 s0 (by simp) (by omega) hs0] at hs0'; cases hs0'
     unfold planAt
     simp only [Mem.get_eq, UInt64.reduceToNat]
-    rw [dif_pos (show r < m.read 5 from hr)]
+    rw [dite_eq_left (show r < m.read 5 from hr)]
     have hk2 : (if b = t then (0 : UInt64) else 1) ≠ 2 := by split <;> decide
     have ha := h.row hr
     obtain ⟨y, k, e1, e2⟩ := descend_free hs (m.read (8 + 3 * r.toNat)) 1 (m.read (7 + 3 * r.toNat))
@@ -638,9 +639,8 @@ theorem planMem_cases {m : Mem} (h : Wf m) (o : UInt64) :
       congr 1
       simp only [UInt64.toNat_inj]
   · -- no free block is
-    rw [if_neg (by simpa using h3)]
-    have none_free : ∀ s < count m, ∀ b, t.toNat ≤ b →
-        hasFree (levelOf m s) b (treeOf m s) = false := by
+    rw [ite_eq_right (by simpa using h3)]
+    have none_free : ∀ s < count m, ∀ b, t.toNat ≤ b → hasFree (levelOf m s) b (treeOf m s) = false := by
       intro s h' b hb
       rw [Bool.eq_false_iff]; intro hf
       have hb' := hasFree_le _ hf
@@ -652,7 +652,7 @@ theorem planMem_cases {m : Mem} (h : Wf m) (o : UInt64) :
     have eq : (31 + t).toNat = 31 + t.toNat := by rw [UInt64.toNat_add]; simp; omega
     rw [test_eq (by omega), eq]
     by_cases h4 : bit u (31 + t.toNat) = true
-    · rw [if_pos h4]
+    · rw [ite_eq_left h4]
       obtain ⟨s0, hs0, hs0'⟩ := (bu _).mp h4
       obtain ⟨f1, f2⟩ := firstWith_spec h (q := 31 + t) (by omega) 0
       generalize firstWith m h (31 + t) 0 = r at f1 f2
@@ -662,7 +662,7 @@ theorem planMem_cases {m : Mem} (h : Wf m) (o : UInt64) :
         rw [f2 s0 (by simp) (by omega) hs0] at hs0'; cases hs0'
       unfold planAt
       simp only [Mem.get_eq, UInt64.reduceToNat]
-      rw [dif_pos (show r < m.read 5 from hr)]
+      rw [dite_eq_left (show r < m.read 5 from hr)]
       have ha := h.row hr
       obtain ⟨y, k, c, v, e1, e2, e3⟩ := descend_region hs (m.read (8 + 3 * r.toNat)) 1
         (m.read (7 + 3 * r.toNat)) (m.read (7 + 3 * r.toNat)) (m.read (6 + 3 * r.toNat)) (m.read 4)
@@ -675,7 +675,7 @@ theorem planMem_cases {m : Mem} (h : Wf m) (o : UInt64) :
         exact f2 s (by simp) h' (by omega)
       · simp only [planIn, Mem.get_eq, ha.1, ha.2.1, ha.2.2.1, UInt64.reduceToNat]
         exact e1
-    · rw [if_neg h4]
+    · rw [ite_eq_right h4]
       refine .inr ⟨fun s h' => ?_, rfl⟩
       rw [← (h.bits h' h2').2, Bool.eq_false_iff]
       exact fun h5 => h4 ((bu _).mpr ⟨s, h', h5⟩)

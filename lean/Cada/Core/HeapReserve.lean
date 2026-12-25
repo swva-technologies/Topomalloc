@@ -102,8 +102,8 @@ theorem addSlab_last {m : Mem} {e c pv : UInt64} {s : State} (r : Repr m e.toNat
       intro c'
       rw [pagesIn_append, pagesIn_cons]
       by_cases ec : c' = c.toNat
-      · rw [if_pos ec, if_pos ⟨ec.symm, hfree⟩, ec]; rfl
-      · rw [if_neg ec, if_neg (fun h => ec h.1.symm)]
+      · rw [ite_eq_left ec, ite_eq_left ⟨ec.symm, hfree⟩, ec]; rfl
+      · rw [ite_eq_right ec, ite_eq_right (fun h => ec h.1.symm)]
         exact List.append_nil _
     refine ⟨.inl ⟨h0, h4, _, tree, ht, ?_⟩, fun _ s' _ ⟨placed, tree', e1, e2⟩ => ?_⟩
     · exact h5 _ (List.perm_append_singleton ..) fun c' _ => hpages c'
@@ -114,7 +114,7 @@ theorem addSlab_last {m : Mem} {e c pv : UInt64} {s : State} (r : Repr m e.toNat
       have e3 : pagesIn (addSlab m e c pv ⟨s, r⟩ hc hp) = pagesIn m := by
         funext l c'; unfold pagesIn; rw [h3.page]
       show _ = ((pagesIn _ (s.slabs ++ [.fresh s.config c.toNat b]) c.toNat).getLast?).getD 0
-      rw [e3, hpages, if_pos rfl, h2, h3.page]; simp
+      rw [e3, hpages, ite_eq_left rfl, h2, h3.page]; simp
   · refine ⟨.inr ⟨by rw [h0]; decide, x, by simp only [takeAll, h1]⟩, fun h => ?_⟩
     rw [h0] at h; exact absurd h (by decide)
 
@@ -155,22 +155,22 @@ theorem fill_spec {m : Mem} {e c n pv : UInt64} (hc : c.toNat < 512) {s : State}
   induction k generalizing m n pv s with
   | zero =>
     have hn : ¬ 0 < n := fun h => by have h : 0 < n.toNat := h; omega
-    rw [fill, dif_neg hn]; exact .nil r h0
+    rw [fill, dite_eq_right hn]; exact .nil r h0
   | succ k ih =>
     have hn : 0 < n := by show 0 < n.toNat; omega
     have hp : pv.toNat < e.toNat / 2 := hl ▸ last_lt r _
     obtain ⟨a, b⟩ := addSlab_last r hc hp hl
-    rw [fill, dif_pos hn, List.replicate_succ]
+    rw [fill, dite_eq_left hn, List.replicate_succ]
     show Filled _ _ _ _ ([_] ++ _)
     by_cases hz : (addSlab m e c pv ⟨s, r⟩ hc hp).read 0 = 0
     · simp only [Mem.get_eq, UInt64.reduceToNat]
-      rw [dif_pos hz]
+      rw [dite_eq_left hz]
       refine a.append hz fun s' r' hs' placed tree t1 e1 => ?_
       rw [← hs']
       exact ih r' (b hz s' r' ⟨placed, tree, t1, e1⟩) hz (by
         rw [pred_toNat (by omega)]; omega)
     · simp only [Mem.get_eq, UInt64.reduceToNat]
-      rw [dif_neg hz]
+      rw [dite_eq_right hz]
       exact a.refused hz
 
 /-! ## Every class of one order -/
@@ -213,22 +213,23 @@ def sweep (m : Mem) (e k c : UInt64)
     (h : m.read 0 = 0 ∧ ∃ s, Repr m e.toNat s ∧ Before s k.toNat c.toNat) : Mem :=
   have hs : Space m e.toNat := h.2.elim fun _ r => r.1.space
   if hc : c < 512 then
-    if hk : getRow m e c 0 hs hc (by decide) = k then
+    have hc' : c.toNat < 512 := UInt64.lt_iff_toNat_lt.mp hc
+    if hk : getRow m e c 0 hs hc' (by decide) = k then
       have hk' : ∀ s, Repr m e.toNat s → s.config.slabOrder c.toNat = k.toNat := fun s r => by
-        rw [← hk, getRow_eq]; exact (r.cls _ hc).order.symm
+        rw [← hk, getRow_eq]; exact (r.cls _ hc').order.symm
       have hf : ∃ s, Repr m e.toNat s ∧ (0 : UInt64).toNat = lastOf m s c.toNat :=
         h.2.elim fun s r => ⟨s, r.1, r.2.last (hk' s r.1)⟩
-      let q := fill m e c (getRow m e c 2 hs hc (by decide)) 0 hc hf
+      let q := fill m e c (getRow m e c 2 hs hc' (by decide)) 0 hc' hf
       if h0 : q.get 0 (by
         obtain ⟨h0, s, r, hb⟩ := h
-        exact (fill_spec (pv := 0) hc r (hb.last (hk' s r)) h0).size) = 0 then
+        exact (fill_spec (pv := 0) hc' r (hb.last (hk' s r)) h0).size) = 0 then
         sweep q e k (c + 1) (by
           obtain ⟨h1, s, r, hb⟩ := h
           have h0 : q.read 0 = 0 := by simpa using h0
           have e1 : (c + 1).toNat = c.toNat + 1 := by
-            have hc' : c.toNat < 512 := hc
             rw [UInt64.toNat_add]; simp; omega
-          rcases fill_spec (n := getRow m e c 2 hs hc (by decide)) (pv := 0) hc r (hb.last (hk' s r)) h1 with
+          rcases fill_spec (n := getRow m e c 2 hs hc' (by decide)) (pv := 0) hc' r
+            (hb.last (hk' s r)) h1 with
             ⟨_, _, placed, tree, t, r'⟩ | ⟨h2, _⟩
           · rw [hk' s r] at t
             exact ⟨h0, _, r', by rw [e1]; exact hb.fill r.inv.2.1 (hk' s r) t⟩
@@ -246,7 +247,6 @@ def sweep (m : Mem) (e k c : UInt64)
 termination_by 512 - c.toNat
 decreasing_by
   all_goals
-    have hc' : c.toNat < 512 := hc
     rw [UInt64.toNat_add]; simp; omega
 
 /-- The demands of each class from `c` on: `R c` slabs. -/
@@ -267,27 +267,27 @@ theorem sweep_spec {m : Mem} {e k c : UInt64} {R : Nat → Nat} {s : State}
   induction j generalizing m c s with
   | zero =>
     have hc : ¬ c < 512 := fun h => by have h : c.toNat < 512 := h; omega
-    rw [sweep, dif_neg hc]
+    rw [sweep, dite_eq_right hc]
     unfold demandsOf; rw [hj]; exact .nil r h0
   | succ j ih =>
     have hc' : c.toNat < 512 := by omega
     have hc : c < 512 := hc'
     have e1 : (c + 1).toNat = c.toNat + 1 := by rw [UInt64.toNat_add]; simp; omega
-    have hord : (getRow m e c 0 r.space hc (by decide)).toNat = s.config.slabOrder c.toNat := by
+    have hord : (getRow m e c 0 r.space hc' (by decide)).toNat = s.config.slabOrder c.toNat := by
       rw [getRow_eq]; exact (r.cls _ hc').order
-    rw [demandsOf_step hc', List.filter_append, sweep, dif_pos hc]
-    by_cases hk : getRow m e c 0 r.space hc (by decide) = k
+    rw [demandsOf_step hc', List.filter_append, sweep, dite_eq_left hc]
+    by_cases hk : getRow m e c 0 r.space hc' (by decide) = k
     · have hk' : s.config.slabOrder c.toNat = k.toNat := by rw [← hord, hk]
-      have f := fill_spec (n := getRow m e c 2 r.space hc (by decide)) (pv := 0) hc' r
+      have f := fill_spec (n := getRow m e c 2 r.space hc' (by decide)) (pv := 0) hc' r
         (hb.last hk') h0
-      have en : (getRow m e c 2 r.space hc (by decide)).toNat = R c.toNat := by
+      have en : (getRow m e c 2 r.space hc' (by decide)).toNat = R c.toNat := by
         rw [getRow_eq]; exact hR _ hc'
       rw [en] at f
-      rw [dif_pos hk, List.filter_replicate, if_pos (by simpa using hk')]
-      by_cases hz : (fill m e c (getRow m e c 2 r.space hc (by decide)) 0 hc'
+      rw [dite_eq_left hk, List.filter_replicate, ite_eq_left (by simpa using hk')]
+      by_cases hz : (fill m e c (getRow m e c 2 r.space hc' (by decide)) 0 hc'
           ⟨s, r, hb.last hk'⟩).read 0 = 0
       · simp only [Mem.get_eq, UInt64.reduceToNat]
-        rw [dif_pos hz]
+        rw [dite_eq_left hz]
         have kept : RowsKept m _ e.toNat := (f.resolve_right fun x => x.1 hz).2.1
         refine f.append hz fun s' r' hs' placed tree t es' => ?_
         rw [hk'] at t
@@ -300,11 +300,12 @@ theorem sweep_spec {m : Mem} {e k c : UInt64} {R : Nat → Nat} {s : State}
         rw [e2] at this
         exact this
       · simp only [Mem.get_eq, UInt64.reduceToNat]
-        rw [dif_neg hz]
+        rw [dite_eq_right hz]
         exact f.refused hz
     · have hk' : s.config.slabOrder c.toNat ≠ k.toNat := fun x =>
         hk (UInt64.toNat_inj.mp (hord.trans x))
-      rw [dif_neg hk, List.filter_replicate, if_neg (by simpa using hk'), List.nil_append, ← e1]
+      rw [dite_eq_right hk, List.filter_replicate, ite_eq_right (by simpa using hk'),
+        List.nil_append, ← e1]
       exact ih h0 r (fun x hx => by
         rcases hb x hx with h | h
         · exact .inl h
@@ -384,20 +385,20 @@ theorem reserveAll_spec {m : Mem} {e k : UInt64} {R : Nat → Nat} {s : State}
   | zero =>
     have hk : ¬ 0 < k := fun h => by have h : 0 < k.toNat := h; omega
     have f := sweep_spec (k := k) (c := 0) h0 r ha.before hR
-    rw [reserveAll, dif_neg hk]
+    rw [reserveAll, dite_eq_right hk]
     have e2 : (fun d : Demand => decide (d.order = k.toNat)) = fun d => decide (d.order = 0) := by
       rw [hj]
     rw [e2] at f; exact f
   | succ j ih =>
     have hk : 0 < k := by show 0 < k.toNat; omega
     have f := sweep_spec (k := k) (c := 0) h0 r ha.before hR
-    rw [reserveAll, dif_pos hk, byOrder]
+    rw [reserveAll, dite_eq_left hk, byOrder]
     have e2 : (fun d : Demand => decide (d.order = k.toNat)) = fun d => decide (d.order = j + 1) := by
       rw [hj]
     rw [e2] at f
     by_cases hz : (sweep m e k 0 ⟨h0, s, r, ha.before⟩).read 0 = 0
     · simp only [Mem.get_eq, UInt64.reduceToNat]
-      rw [dif_pos hz]
+      rw [dite_eq_left hz]
       have kept : RowsKept m _ e.toNat := (f.resolve_right fun x => x.1 hz).2.1
       refine f.append hz fun s' r' hs' placed tree t es' => ?_
       have ek : (k - 1).toNat = j := by rw [pred_toNat (by omega)]; omega
@@ -406,7 +407,7 @@ theorem reserveAll_spec {m : Mem} {e k : UInt64} {R : Nat → Nat} {s : State}
       have := ih hz r' ha' (fun c hc => by rw [kept c 2 hc (by decide)]; exact hR c hc) ek
       rw [hs'] at this; exact this
     · simp only [Mem.get_eq, UInt64.reduceToNat]
-      rw [dif_neg hz]
+      rw [dite_eq_right hz]
       exact f.refused hz
 
 /-! ## Start -/
@@ -425,10 +426,10 @@ theorem treesEnd_eq (p : BlockTree) (hs : p.mem.size < 2 ^ 64) :
   next hc =>
     have e : count p.mem = 0 := by
       unfold count; rw [Mem.get_eq] at hc; simpa using congrArg UInt64.toNat hc
-    rw [if_pos e]; rfl
+    rw [ite_eq_left e]; rfl
   next hc =>
     have hn := count_pred h5 hc
-    rw [toNat_treeEnd p hs, if_neg (by omega),
+    rw [toNat_treeEnd p hs, ite_eq_right (by omega),
       show (p.mem.get 5 h5 - 1).toNat = count p.mem - 1 by omega]
 
 theorem Fresh.space {len : UInt64} (s : Fresh len) (h9 : 9 ≤ (s.tree.mem.read 4).toNat)
@@ -494,7 +495,7 @@ theorem startHeap_spec (ao len : UInt64) (s : Fresh len) : let m := s.tree.mem
   by_cases h1 : 9 ≤ s.tree.mem.read 4 ∧ s.tree.mem.read 4 ≤ 63 ∧ ao ≤ 63
   rotate_left
   · have em : m' = status s.tree.mem (by omega) 1 := by
-      simp only [m', startHeap, Mem.get_eq, UInt64.reduceToNat]; rw [dif_neg h1]
+      simp only [m', startHeap, Mem.get_eq, UInt64.reduceToNat]; rw [dite_eq_right h1]
     rw [em]
     refine .inr (.inl ⟨read_status .., fun ⟨hv, h9, ha⟩ => h1 ⟨h9, ?_, ha⟩⟩)
     have h2 := hv.2 0 (by decide)
@@ -505,7 +506,8 @@ theorem startHeap_spec (ao len : UInt64) (s : Fresh len) : let m := s.tree.mem
   by_cases h2 : FitsIn len (treesEnd s.tree) (s.tree.mem.read 4)
   rotate_left
   · have em : m' = status s.tree.mem (by omega) 6 := by
-      simp only [m', startHeap, Mem.get_eq, UInt64.reduceToNat]; rw [dif_pos h1, dif_neg h2]
+      simp only [m', startHeap, Mem.get_eq, UInt64.reduceToNat]; rw [dite_eq_left h1,
+        dite_eq_right h2]
     rw [em]
     refine .inr (.inr (.inl ⟨read_status .., ?_⟩))
     have := mt (fitsIn_iff (e := treesEnd s.tree) h1.1 h1.2.1).mpr h2
@@ -516,7 +518,7 @@ theorem startHeap_spec (ao len : UInt64) (s : Fresh len) : let m := s.tree.mem
   rotate_left
   · have em : m' = emptyHeap s.tree.mem (treesEnd s.tree) ao h3 := by
       simp only [m', startHeap, Mem.get_eq, UInt64.reduceToNat]
-      rw [dif_pos h1, dif_pos h2, dif_neg (by rw [h0]; decide)]
+      rw [dite_eq_left h1, dite_eq_left h2, dite_eq_right (by rw [h0]; decide)]
     rw [em]
     exact .inr (.inl ⟨h0, fun x => hv x.1⟩)
   have ha : Above ⟨bare cfg, stateOf s.tree.mem, [], []⟩ (28 : UInt64).toNat :=
@@ -528,7 +530,7 @@ theorem startHeap_spec (ao len : UInt64) (s : Fresh len) : let m := s.tree.mem
         (treesEnd s.tree) 28 ⟨h0, _, r, ha⟩ else (reserveAll (emptyHeap s.tree.mem
           (treesEnd s.tree) ao h3) (treesEnd s.tree) 28 ⟨h0, _, r, ha⟩).set 0 7 hz := by
     simp only [m', startHeap, Mem.get_eq, UInt64.reduceToNat]
-    rw [dif_pos h1, dif_pos h2, dif_pos h0]
+    rw [dite_eq_left h1, dite_eq_left h2, dite_eq_left h0]
   -- the order in which the specification places the reserve
   have hres : cfg.reserve = demandsOf (bare cfg) cfg.reserved 0 := by
     unfold Config.reserve demandsOf
@@ -556,13 +558,13 @@ theorem startHeap_spec (ao len : UInt64) (s : Fresh len) : let m := s.tree.mem
       | .error _ => .error .budgetsDoNotFit
       | .ok (placed, tree) => .ok ⟨cfg, tree, slabsOf cfg placed, []⟩ := by
     unfold Cada.Heap.start Cada.BlockTree.place
-    rw [if_pos hv, hst]
+    rw [ite_eq_left hv, hst]
     simp only
     rw [hsort]
     rcases takeAll _ _ with x | ⟨placed, tree⟩ <;> rfl
   rw [em]
   rcases f with ⟨z0, kept, placed, tree, t, r'⟩ | ⟨z0, x, t⟩
-  · rw [if_pos z0]
+  · rw [ite_eq_left z0]
     have t : takeAll (stateOf s.tree.mem) (byOrder (demandsOf (bare cfg) cfg.reserved 0) 28) =
       .ok (placed, tree) := t
     rw [t] at hstart
@@ -570,7 +572,7 @@ theorem startHeap_spec (ao len : UInt64) (s : Fresh len) : let m := s.tree.mem
     · refine Repr.rebudget ?_ (Cada.Heap.start_spec hstart).1
       simpa [slabsOf, Slab.fresh, bare, Config.slots] using r'
     · rw [kept c 2 hc (by decide)]; exact hR c hc
-  · rw [if_neg z0]
+  · rw [ite_eq_right z0]
     have t : takeAll (stateOf s.tree.mem) (byOrder (demandsOf (bare cfg) cfg.reserved 0) 28) =
       .error x := t
     rw [t] at hstart

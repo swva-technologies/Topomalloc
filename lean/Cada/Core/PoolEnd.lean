@@ -53,38 +53,38 @@ theorem endFrom_spec (p : Pool) (c i : UInt64) (hc : c.toNat = cap p.mem) :
     have ec : cap (giveBack p.mem p.wf i hi) = cap p.mem := by
       unfold cap; rw [r.frame 2 (.inl (by omega))]
     have eb : batchAt (giveBack p.mem p.wf i hi) = batchAt p.mem := by unfold batchAt; rw [ec]
-    rw [endFrom, dif_pos h, dif_pos h1]
+    rw [endFrom, dite_eq_left h, dite_eq_left h1]
     refine ⟨fun j hj => ?_, fun x hx => ?_⟩
     · rw [ih.slots j (by rw [ec]; exact hj), r.slots j hj, e1]
       by_cases e : j = i.toNat
       · subst e
-        rw [if_pos rfl, if_neg (by omega), if_pos ⟨Nat.le_refl _, odd⟩]
-      · rw [if_neg e]
+        rw [ite_eq_left rfl, ite_eq_right (by omega), ite_eq_left ⟨Nat.le_refl _, odd⟩]
+      · rw [ite_eq_right e]
         by_cases o : (p.mem.read (21 + j)).toNat % 2 = 1
         · by_cases l : i.toNat ≤ j
-          · rw [if_pos ⟨by omega, o⟩, if_pos ⟨l, o⟩]
-          · rw [if_neg (by omega), if_neg (by omega)]
-        · rw [if_neg (by omega), if_neg (by omega)]
+          · rw [ite_eq_left ⟨by omega, o⟩, ite_eq_left ⟨l, o⟩]
+          · rw [ite_eq_right (by omega), ite_eq_right (by omega)]
+        · rw [ite_eq_right (by omega), ite_eq_right (by omega)]
     · rw [ih.frame x (by rw [eb]; exact hx), r.frame x hx]
   | case2 p i hc h hi ha h1 ih =>
     have e1 : (i + 1).toNat = i.toNat + 1 := by
       have := c.toNat_lt; rw [UInt64.toNat_add]; simp; omega
     have even : ¬ (p.mem.read (21 + i.toNat)).toNat % 2 = 1 := by
       intro o; apply h1; rw [toNat_odd, Mem.get_eq, ha.1]; exact o
-    rw [endFrom, dif_pos h, dif_neg h1]
+    rw [endFrom, dite_eq_left h, dite_eq_right h1]
     refine ⟨fun j hj => ?_, ih.frame⟩
     rw [ih.slots j hj, e1]
     by_cases e : j = i.toNat
-    · subst e; rw [if_neg (by omega), if_neg (by omega)]
+    · subst e; rw [ite_eq_right (by omega), ite_eq_right (by omega)]
     · by_cases l : i.toNat ≤ j
       · by_cases o : (p.mem.read (21 + j)).toNat % 2 = 1
-        · rw [if_pos ⟨by omega, o⟩, if_pos ⟨l, o⟩]
-        · rw [if_neg (by omega), if_neg (by omega)]
-      · rw [if_neg (by omega), if_neg (by omega)]
+        · rw [ite_eq_left ⟨by omega, o⟩, ite_eq_left ⟨l, o⟩]
+        · rw [ite_eq_right (by omega), ite_eq_right (by omega)]
+      · rw [ite_eq_right (by omega), ite_eq_right (by omega)]
   | case3 p i hc h =>
     have h' : ¬ i.toNat < c.toNat := h
-    rw [endFrom, dif_neg h]
-    exact ⟨fun j hj => by rw [if_neg (by omega)], fun _ _ => rfl⟩
+    rw [endFrom, dite_eq_right h]
+    exact ⟨fun j hj => by rw [ite_eq_right (by omega)], fun _ _ => rfl⟩
 
 /-- Gives back every held slot. It is never refused. -/
 @[export cada_pool_release_all]

@@ -61,9 +61,9 @@ theorem firstSlot_spec {m : Mem} {b w : UInt64} {p : State} (hp : Slots m b.toNa
   | case1 j hj hj' x hx ih =>
     have e : (j + 1).toNat = j.toNat + 1 := by rw [UInt64.toNat_add]; simp; omega
     have ea : (b + j).toNat = b.toNat + j.toNat := by rw [UInt64.toNat_add]; omega
-    rw [firstSlot, dif_pos hj]
+    rw [firstSlot, dite_eq_left hj]
     simp only
-    rw [if_pos hx]
+    rw [ite_eq_left hx]
     refine ih fun i hi => ?_
     rw [e] at hi
     rcases Nat.lt_or_ge i (64 * j.toNat) with h1 | h1
@@ -75,9 +75,9 @@ theorem firstSlot_spec {m : Mem} {b w : UInt64} {p : State} (hp : Slots m b.toNa
   | case2 j hj hj' x hx =>
     have ea : (b + j).toNat = b.toNat + j.toNat := by rw [UInt64.toNat_add]; omega
     have ex : x = m.read (b.toNat + j.toNat) := by simp [x, ea]
-    rw [firstSlot, dif_pos hj]
+    rw [firstSlot, dite_eq_left hj]
     simp only
-    rw [if_neg hx]
+    rw [ite_eq_right hx]
     obtain ⟨l1, l2, l3⟩ := lowest_spec hx
     have er : ((j <<< 6) + lowest x).toNat = 64 * j.toNat + (lowest x).toNat := by
       rw [UInt64.toNat_add, toNat_shl6 (by omega)]; omega
@@ -97,7 +97,7 @@ theorem firstSlot_spec {m : Mem} {b w : UInt64} {p : State} (hp : Slots m b.toNa
       simpa using this
   | case3 j hj =>
     have hj' : ¬ j.toNat < w.toNat := hj
-    rw [firstSlot, dif_neg hj]
+    rw [firstSlot, dite_eq_right hj]
     refine .inl ⟨toNat_shl6 hw, fun i hi => ?_⟩
     have hl := (List.getElem?_eq_some_iff.mp hi).1
     have := hp.room
@@ -137,7 +137,7 @@ theorem flipSlot_spec {m : Mem} {b w i : UInt64} {p : State} (hp : Slots m b.toN
     have hb := hp.bits k hk
     simp only [flipSlot, Mem.read_set, Mem.get_eq, e1]
     by_cases hw : b.toNat + k / 64 = b.toNat + i.toNat / 64
-    · rw [if_pos hw, ← hw]
+    · rw [ite_eq_left hw, ← hw]
       have hf : bit (m.read (b.toNat + k / 64) ^^^ single (i &&& 63)) (k % 64) =
           (bit (m.read (b.toNat + k / 64)) (k % 64) ^^ decide ((i &&& 63).toNat = k % 64)) := by
         rw [← bit_single (by rw [e2]; omega)]
@@ -149,7 +149,7 @@ theorem flipSlot_spec {m : Mem} {b w i : UInt64} {p : State} (hp : Slots m b.toN
         rcases hx with ⟨h1, rfl⟩ | ⟨h1, rfl⟩ <;> simp [h1]
       · rw [List.getElem?_set_ne (by omega), decide_eq_false (p := _ = k % 64) (by omega)]
         simp
-    · rw [if_neg hw, hb, List.getElem?_set_ne (by omega)]
+    · rw [ite_eq_right hw, hb, List.getElem?_set_ne (by omega)]
 
 /-- Makes `n` slots, all free: writes words `j` to `w`. -/
 def freshSlots (m : Mem) (b w n j : UInt64) (h : b.toNat + w.toNat ≤ m.size)
@@ -171,22 +171,22 @@ theorem freshSlots_read (m : Mem) (b w n j : UInt64) (h : b.toNat + w.toNat ≤ 
   | case1 m j h hj hj' e ih =>
     have e1 : (j + 1).toNat = j.toNat + 1 := by rw [UInt64.toNat_add]; simp; omega
     have e2 : (b + j).toNat = b.toNat + j.toNat := by rw [UInt64.toNat_add]; omega
-    rw [freshSlots, dif_pos hj]
+    rw [freshSlots, dite_eq_left hj]
     refine ⟨by rw [ih.1]; simp, fun q => ?_⟩
     rw [ih.2 q, e1, Mem.read_set, e2]
     by_cases hq : q = b.toNat + j.toNat
     · subst hq
-      rw [if_neg (by omega), if_pos rfl, if_pos (by omega)]
+      rw [ite_eq_right (by omega), ite_eq_left rfl, ite_eq_left (by omega)]
       congr 1
       exact UInt64.toNat_inj.mp (by simp)
-    · rw [if_neg hq]
+    · rw [ite_eq_right hq]
       by_cases hc : b.toNat + (j.toNat + 1) ≤ q ∧ q < b.toNat + w.toNat
-      · rw [if_pos hc, if_pos (by omega)]
-      · rw [if_neg hc, if_neg (by omega)]
+      · rw [ite_eq_left hc, ite_eq_left (by omega)]
+      · rw [ite_eq_right hc, ite_eq_right (by omega)]
   | case2 m j h hj =>
     have hj' : ¬ j.toNat < w.toNat := hj
-    rw [freshSlots, dif_neg hj]
-    exact ⟨rfl, fun q => by rw [if_neg (by omega)]⟩
+    rw [freshSlots, dite_eq_right hj]
+    exact ⟨rfl, fun q => by rw [ite_eq_right (by omega)]⟩
 
 theorem freshSlots_spec (m : Mem) (b w n : UInt64) (h : b.toNat + w.toNat ≤ m.size)
     (h' : b.toNat + w.toNat < 2 ^ 64) (hw : w.toNat ≤ 1024) (hn : n.toNat ≤ 64 * w.toNat) :
@@ -196,14 +196,14 @@ theorem freshSlots_spec (m : Mem) (b w n : UInt64) (h : b.toNat + w.toNat ≤ m.
   · intro x hx; exact .inl (List.eq_of_mem_replicate hx)
   · intro i hi
     have e : (UInt64.ofNat (i / 64)).toNat = i / 64 := by simp; omega
-    rw [hr, if_pos (by simp; omega), show b.toNat + i / 64 - b.toNat = i / 64 by omega,
+    rw [hr, ite_eq_left (by simp; omega), show b.toNat + i / 64 - b.toNat = i / 64 by omega,
       bit_ones (by omega) (by omega), e]
     rw [decide_eq_decide, List.getElem?_replicate]
     constructor
-    · intro h; rw [if_pos (by omega)]
+    · intro h; rw [ite_eq_left (by omega)]
     · intro h
       by_cases hc : i < n.toNat
       · omega
-      · rw [if_neg hc] at h; cases h
+      · rw [ite_eq_right hc] at h; cases h
 
 end Cada.Core.Heap

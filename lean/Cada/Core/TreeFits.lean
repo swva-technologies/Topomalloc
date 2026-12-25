@@ -28,14 +28,14 @@ noncomputable def roomOf (t l : Nat) (s : Tree) : Nat :=
     | _ => 0
 
 theorem roomOf_free {t l : Nat} {s : Tree} (hs : s.isFree = true) (h : t ≤ l) :
-    roomOf t l s = 2 ^ (l - t) := by unfold roomOf; rw [if_pos hs, if_pos h]
+    roomOf t l s = 2 ^ (l - t) := by unfold roomOf; rw [ite_eq_left hs, ite_eq_left h]
 
 theorem roomOf_le {t : Nat} (s : Tree) : ∀ {l : Nat}, s.WellFormed 0 l →
     roomOf t l s * 2 ^ t ≤ 2 ^ l := by
   have whole : ∀ (s : Tree) {l : Nat}, s.isFree = true → roomOf t l s * 2 ^ t ≤ 2 ^ l := by
     intro s l h
     unfold roomOf
-    rw [if_pos h]
+    rw [ite_eq_left h]
     split
     · rw [← Nat.pow_add, Nat.sub_add_cancel (by assumption)]; exact Nat.le_refl _
     · simp
@@ -47,7 +47,7 @@ theorem roomOf_le {t : Nat} (s : Tree) : ∀ {l : Nat}, s.WellFormed 0 l →
     by_cases h : (Tree.node u v).isFree = true
     · exact whole _ h
     · unfold roomOf
-      rw [if_neg h, Nat.add_mul, Cada.two_pow_pred (o := l) (by omega)]
+      rw [ite_eq_right h, Nat.add_mul, Cada.two_pow_pred (o := l) (by omega)]
       exact Nat.add_le_add (hu h1) (hv h2)
 
 /-- Without a region of level `t` or more there is no room. -/
@@ -67,8 +67,8 @@ theorem roomOf_zero {t : Nat} (s : Tree) : ∀ {l : Nat}, s.WellFormed 0 l →
       · exact .inr hl
     unfold roomOf
     by_cases hf' : (Tree.node u v).isFree = true
-    · rw [if_pos hf', if_neg (hf.resolve_left (not_not_intro hf'))]
-    · rw [if_neg hf']
+    · rw [ite_eq_left hf', ite_eq_right (hf.resolve_left (not_not_intro hf'))]
+    · rw [ite_eq_right hf']
       have hu' := hu hw.2.1 fun b hb => by
         have := h b hb; simp only [hasRegion, Bool.or_eq_false_iff] at this; exact this.1.1
       have hv' := hv hw.2.2 fun b hb => by
@@ -82,12 +82,12 @@ theorem roomOf_bytes {t mn : Nat} (s : Tree) : ∀ {x l : Nat}, s.WellFormed 0 l
       bytes (s.regions (t + mn) x (l + mn)) = roomOf t l s * 2 ^ (t + mn) := by
     intro s x l h
     unfold roomOf Tree.regions
-    rw [if_pos h, if_pos h]
+    rw [ite_eq_left h, ite_eq_left h]
     by_cases hl : t ≤ l
-    · rw [if_pos hl, if_pos (by omega), ← Nat.pow_add]
+    · rw [ite_eq_left hl, ite_eq_left (by omega), ← Nat.pow_add]
       simp only [bytes_cons, bytes_nil, Block.size, Nat.add_zero]
       congr 1; omega
-    · rw [if_neg hl, if_neg (by omega)]; simp
+    · rw [ite_eq_right hl, ite_eq_right (by omega)]; simp
   induction s with
   | free => intro x l _; exact whole _ rfl
   | live => intro x l _; simp [roomOf, Tree.regions, Tree.isFree]
@@ -96,7 +96,8 @@ theorem roomOf_bytes {t mn : Nat} (s : Tree) : ∀ {x l : Nat}, s.WellFormed 0 l
     by_cases h : (Tree.node u v).isFree = true
     · exact whole _ h
     · unfold roomOf Tree.regions
-      rw [if_neg h, if_neg h, bytes_append, show l + mn - 1 = l - 1 + mn by omega, hu h1, hv h2,
+      rw [ite_eq_right h, ite_eq_right h, bytes_append, show l + mn - 1 = l - 1 + mn by omega,
+        hu h1, hv h2,
         Nat.add_mul]
 
 /-- Counts the blocks of level `t` that lie wholly free from node `j` on, and `acc`. If
@@ -148,7 +149,7 @@ theorem roomIn_spec {m : Mem} (a l t : UInt64) (h : Room m a.toNat l.toNat) (j k
     obtain ⟨v, n', hv, hr', rfl⟩ := hr.across hk ((toNat_even j).mp he)
     have e := (hj.across hk he).1
     rw [← e] at hv hr'
-    rw [roomIn, dif_pos rfl, dif_pos hk, dif_pos he,
+    rw [roomIn, dite_eq_left rfl, dite_eq_left hk, dite_eq_left he,
       (ih ht ⟨_, hr'⟩).2 rfl v hv (by omega)]
     omega
   | case2 j k acc hj hk hu he ih =>
@@ -156,13 +157,13 @@ theorem roomIn_spec {m : Mem} (a l t : UInt64) (h : Room m a.toNat l.toNat) (j k
     refine ⟨fun _ hb => ?_, fun h' => by cases h'⟩
     obtain ⟨y', hr'⟩ := hr.up hk (fun e => he ((toNat_even j).mpr e))
     rw [← hu.1, ← hu.2.1] at hr'
-    rw [roomIn, dif_pos rfl, dif_pos hk, dif_neg he]
+    rw [roomIn, dite_eq_left rfl, dite_eq_left hk, dite_eq_right he]
     exact (ih (by rw [hu.1]; omega) ⟨_, hr'⟩).1 rfl hb
   | case3 j k acc hj hk =>
     intro n ⟨y, hr⟩
     refine ⟨fun _ hb => ?_, fun h' => by cases h'⟩
     have := hr.done (Nat.le_of_not_lt hk)
-    rw [roomIn, dif_pos rfl, dif_neg hk, this]; rfl
+    rw [roomIn, dite_eq_left rfl, dite_eq_right hk, this]; rfl
   | case4 j k acc up hj hup w hc ih =>
     intro n hr
     refine ⟨fun h' => absurd h' hup, fun _ s hm hb => ?_⟩
@@ -178,8 +179,8 @@ theorem roomIn_spec {m : Mem} (a l t : UInt64) (h : Room m a.toNat l.toNat) (j k
       rw [toNat_single (by omega), this]
     have e2 : (acc + single (k - t)).toNat = acc.toNat + 2 ^ (k.toNat - t.toNat) := by
       rw [UInt64.toNat_add, e1]; omega
-    rw [roomIn, dif_neg hup]
-    exact (if_pos hc).symm ▸ ((ih ht hr).1 rfl (by rw [e2]; exact hb)).trans (by rw [e2])
+    rw [roomIn, dite_eq_right hup]
+    exact (ite_eq_left hc).symm ▸ ((ih ht hr).1 rfl (by rw [e2]; exact hb)).trans (by rw [e2])
   | case5 j k acc up hj hup w hc hk hk' ih =>
     intro n ⟨y, hr⟩
     refine ⟨fun h' => absurd h' hup, fun _ s hm hb => ?_⟩
@@ -203,7 +204,7 @@ theorem roomIn_spec {m : Mem} (a l t : UInt64) (h : Room m a.toNat l.toNat) (j k
       have er : roomOf t.toNat k.toNat (.node u v) =
           roomOf t.toNat (k.toNat - 1) u + roomOf t.toNat (k.toNat - 1) v := by
         conv => lhs; unfold roomOf
-        rw [if_neg hc']
+        rw [ite_eq_right hc']
       rw [er] at hb ⊢
       have ek : k.toNat - 1 + 1 = k.toNat := by omega
       rw [← ek] at hr
@@ -212,8 +213,8 @@ theorem roomIn_spec {m : Mem} (a l t : UInt64) (h : Room m a.toNat l.toNat) (j k
       rw [← (toNat_double hp).1, ← pred_toNat hk'] at hu
       have := (ih (by rw [pred_toNat hk']; omega) ⟨_, hl'⟩).2 rfl u hu
         (by rw [pred_toNat hk']; omega)
-      rw [roomIn, dif_neg hup]
-      refine (if_neg hc).symm ▸ (dif_pos hk).symm ▸ this.trans ?_
+      rw [roomIn, dite_eq_right hup]
+      refine (ite_eq_right hc).symm ▸ (dite_eq_left hk).symm ▸ this.trans ?_
       rw [pred_toNat hk']; omega
   | case6 j k acc up hj hup w hc hk ih =>
     intro n hr
@@ -237,8 +238,8 @@ theorem roomIn_spec {m : Mem} (a l t : UInt64) (h : Room m a.toNat l.toNat) (j k
           (bit_nodeWord s hl hm.fits b (by omega)).2]
         exact hr
     rw [hz] at hb ⊢
-    rw [roomIn, dif_neg hup]
-    exact (if_neg hc).symm ▸ (dif_neg hk).symm ▸ (ih ht hr).1 rfl hb
+    rw [roomIn, dite_eq_right hup]
+    exact (ite_eq_right hc).symm ▸ (dite_eq_right hk).symm ▸ (ih ht hr).1 rfl hb
 
 /-! ## The room in all trees -/
 
@@ -308,7 +309,7 @@ theorem rooms_spec {m : Mem} (h : Wf m) (t r acc : UInt64)
       ⟨Nat.le_refl _, by rw [Nat.sub_self]; decide⟩ hc (n := 0) ⟨_, .top⟩).2 rfl (treeOf m r.toNat)
       (by rw [el, ea]; exact h.holds _ hr') (by rw [el]; omega)
     simp only [el, Nat.add_zero] at hs
-    rw [rooms, dif_pos hr, if_pos hc, ih (by rw [hs, e]; omega), hs, e]; omega
+    rw [rooms, dite_eq_left hr, ite_eq_left hc, ih (by rw [hs, e]; omega), hs, e]; omega
   | case2 r acc hr hr' ha hm hc ih =>
     have := h.few
     have e : (r + 1).toNat = r.toNat + 1 := by rw [UInt64.toNat_add]; simp; omega
@@ -319,10 +320,10 @@ theorem rooms_spec {m : Mem} (h : Wf m) (t r acc : UInt64)
       roomOf_zero _ (h.holds _ hr').fits fun b hb => by
         rw [Bool.eq_false_iff]; intro hx; have := hasRegion_le _ hx; omega
     rw [roomFrom_step hr', hz] at hb ⊢
-    rw [rooms, dif_pos hr, if_neg hc, ih (by rw [e]; omega), e]; omega
+    rw [rooms, dite_eq_left hr, ite_eq_right hc, ih (by rw [e]; omega), e]; omega
   | case3 r acc hr =>
     have hr' : ¬ r.toNat < count m := by simpa [count, UInt64.lt_iff_toNat_lt] using hr
-    rw [rooms, dif_neg hr, roomFrom_end (by omega)]; rfl
+    rw [rooms, dite_eq_right hr, roomFrom_end (by omega)]; rfl
 
 /-- The specification's room, counted in blocks. -/
 theorem roomFrom_bytes {m : Mem} (h : Wf m) (t : Nat) :

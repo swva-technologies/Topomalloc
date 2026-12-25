@@ -151,18 +151,18 @@ theorem orderFrom_spec (x : UInt64) (k : UInt64) (hk : k.toNat ≤ 64) :
   induction k using orderFrom.induct (x := x) with
   | case1 k hk0 h =>
     have hk0' : k.toNat < 64 := hk0
-    rw [orderFrom, dif_pos hk0, if_pos h]
+    rw [orderFrom, dite_eq_left hk0, ite_eq_left h]
     rw [UInt64.le_iff_toNat_le, toNat_single hk0'] at h
     have := orderFor_le.mpr h; omega
   | case2 k hk0 h ih =>
     have hk0' : k.toNat < 64 := hk0
     have e : (k + 1).toNat = k.toNat + 1 := by rw [UInt64.toNat_add]; simp; omega
-    rw [orderFrom, dif_pos hk0, if_neg h, ih (by omega), e]
+    rw [orderFrom, dite_eq_left hk0, ite_eq_right h, ih (by omega), e]
     rw [UInt64.le_iff_toNat_le, toNat_single hk0'] at h
     have := mt (orderFor_le (n := x.toNat) (j := k.toNat)).mp h; omega
   | case3 k hk0 =>
     have hk0' : ¬ k.toNat < 64 := hk0
-    rw [orderFrom, dif_neg hk0]
+    rw [orderFrom, dite_eq_right hk0]
     have := orderFor_le.mpr (Nat.le_of_lt x.toNat_lt); omega
 
 /-- The core's route is the specification's. -/
@@ -179,14 +179,14 @@ theorem route_spec {cfg : Config} {ao size align mn : UInt64} (h : ao.toNat = cf
   by_cases hk : alignOk ao align = true
   · have hk' := ha.mp hk
     unfold route
-    rw [if_pos hk']
-    simp only [Cada.Heap.smallStep, Cada.Heap.smallMax]
+    rw [ite_eq_left hk']
+    dsimp only
     by_cases hs : size ≤ 4096 ∧ align ≤ 4096
     · have hs1 : size.toNat ≤ 4096 := hs.1
       have hs2 : align.toNat ≤ 4096 := hs.2
       obtain ⟨c1, c2, c3⟩ := classFor_eq hs1 hk'.1 hs2
       refine .inr (.inl ⟨hk, hs.1, hs.2, by omega, ?_⟩)
-      rw [if_pos c2, c1]
+      rw [c1]; exact ite_eq_left c2
     · refine .inr (.inr ⟨hk, hs, ?_⟩)
       have hs' : ¬ (size.toNat ≤ 4096 ∧ align.toNat ≤ 4096) := hs
       have hr := Cada.Heap.roundUp_spec (n := max size.toNat 1) (a := max align.toNat 8) (by omega)
@@ -194,7 +194,8 @@ theorem route_spec {cfg : Config} {ao size align mn : UInt64} (h : ao.toNat = cf
         intro hle
         have := Nat.le_of_dvd (by omega) hr.2.1
         exact hs' ⟨by omega, by omega⟩
-      rw [if_neg hbig, orderFrom_spec _ _ (by omega), ← hm]
+      refine (ite_eq_right hbig).trans ?_
+      rw [orderFrom_spec _ _ (by omega), ← hm]
       congr 2
       have e2 : orderFor align.toNat = Nat.log2 align.toNat := by
         refine Nat.le_antisymm (orderFor_le.mpr (Nat.le_of_eq hk'.1)) ?_
@@ -210,7 +211,7 @@ theorem route_spec {cfg : Config} {ao size align mn : UInt64} (h : ao.toNat = cf
       next h5 => have h5 : ¬ size.toNat < align.toNat := h5; have := mono (Nat.le_of_not_lt h5); omega
   · refine .inl ⟨by simpa using hk, ?_⟩
     unfold route
-    rw [if_neg (mt ha.mpr hk)]
+    rw [ite_eq_right (mt ha.mpr hk)]
 
 /-! ## A whole block -/
 
@@ -264,7 +265,7 @@ theorem allocBlock_spec {m : Mem} {e k : UInt64} {s : State} (r : Repr m e.toNat
         ((takeBlock m r.space.tree k).read 2) 512 t.space hg) h4 (pageOf _ t.space.tree
         ((takeBlock m r.space.tree k).read 2)) ((takeBlock m r.space.tree k).read 2) (single k) := by
       simp only [m', allocBlock]
-      rw [dif_pos (by simpa using h0)]
+      rw [dite_eq_left (by simpa using h0)]
       simp only [Mem.get_eq, UInt64.reduceToNat]
     have hstep := t.step rfl
     have hq := answer_quiet h4 (pageOf _ t.space.tree ((takeBlock m r.space.tree k).read 2))
@@ -350,7 +351,7 @@ theorem allocBlock_spec {m : Mem} {e k : UInt64} {s : State} (r : Repr m e.toNat
   · have h4 : 4 ≤ (takeBlock m r.space.tree k).size := by have := r'.space.size; omega
     have em : m' = status (takeBlock m r.space.tree k) h4 3 := by
       simp only [m', allocBlock]
-      rw [dif_neg (by simpa using h0)]
+      rw [dite_eq_right (by simpa using h0)]
     have hq := status_quiet h4 3
     rw [em]
     refine ⟨fun c' f _ _ => ?_, .inr ⟨read_status .., r'.quiet hq, x, hx⟩⟩
@@ -396,8 +397,8 @@ theorem addSlab_alone {m : Mem} {e c : UInt64} {s : State} (r : Repr m e.toNat s
     have r' := h4 (.fresh s.config c.toNat b :: s.slabs) (List.Perm.refl _) fun c' hc' => by
       rw [pagesIn_cons]
       by_cases ec : c' = c.toNat
-      · rw [if_pos ec, if_pos ⟨ec.symm, hfree⟩, ec, hn]; rfl
-      · rw [if_neg ec, if_neg (fun h => ec h.1.symm)]; rfl
+      · rw [ite_eq_left ec, ite_eq_left ⟨ec.symm, hfree⟩, ec, hn]; rfl
+      · rw [ite_eq_right ec, ite_eq_right (fun h => ec h.1.symm)]; rfl
     refine ⟨h3, b, tree, h1, r', fun h => ?_⟩
     rcases r'.head_slab hc with ⟨_, h5, _⟩ | ⟨_, _, _, _, _, _, _, _, h5, _⟩
     · have := Cada.Heap.takeSlot_none.mp h5 _ (List.mem_cons_self ..) rfl
@@ -415,7 +416,7 @@ def allocMem (m : Mem) (e size align : UInt64) (h : ∃ s, Repr m e.toNat s) : M
     if hz : size ≤ 4096 ∧ align ≤ 4096 then
       let c := classFor size align
       if hc : c < 512 then
-        if hh : getRow m e c 4 hs hc (by decide) = 0 then
+        if hh : getRow m e c 4 hs (UInt64.lt_iff_toNat_lt.mp hc) (by decide) = 0 then
           have h0 : (0 : UInt64).toNat < e.toNat / 2 := by have := hs.six; simp; omega
           have hh' : headOf m e.toNat c.toNat = 0 := by
             rw [getRow_eq] at hh; exact eq_zero_iff.mp hh
@@ -457,14 +458,14 @@ theorem allocMem_spec {m : Mem} {e : UInt64} {s : State} (r : Repr m e.toNat s)
     (mn := m.read 4) r.align.1 r.align.2 r.min hs.page.2
   have reply_ok : ∀ {q : Mem} {sp : Cada.Heap.Span}, q.read 0 = 0 → (q.read 2).toNat = sp.offset →
       (q.read 3).toNat = sp.size → allocReply q = .allocated sp := by
-    intro q sp h1 h2 h3; unfold allocReply; rw [if_pos h1, h2, h3]
+    intro q sp h1 h2 h3; unfold allocReply; rw [ite_eq_left h1, h2, h3]
   have reply_no : ∀ {q : Mem}, q.read 0 = 3 → allocReply q = .refused .exhausted := by
     intro q h1; unfold allocReply; rw [h1]; rfl
   have hinv := (Cada.Heap.exec_invariant r.inv (.alloc size.toNat align.toNat)).1
   rcases hr with ⟨h1, h2⟩ | ⟨h1, h2, h3, h4, h5⟩ | ⟨h1, h2, h3⟩
   · have em : m' = status m (by omega) 2 := by
       simp only [m', allocMem, Mem.get_eq]
-      rw [if_neg (by rw [h1]; decide)]
+      rw [ite_eq_right (by rw [h1]; decide)]
     have ex : x = (s, .refused .badAlign) := by
       simp only [x, Cada.Heap.exec, Cada.Heap.alloc, h2]
     have hq := status_quiet (m := m) (by omega) 2
@@ -473,7 +474,7 @@ theorem allocMem_spec {m : Mem} {e : UInt64} {s : State} (r : Repr m e.toNat s)
     unfold allocReply; rw [read_status]; rfl
   · have hc : classFor size align < 512 := h4
     by_cases hh : headOf m e.toNat (classFor size align).toNat = 0
-    · have hhg : getRow m e (classFor size align) 4 hs hc (by decide) = 0 := by
+    · have hhg : getRow m e (classFor size align) 4 hs (UInt64.lt_iff_toNat_lt.mp hc) (by decide) = 0 := by
         rw [getRow_eq]; exact eq_zero_iff.mpr hh
       obtain ⟨n1, n2⟩ : Cada.Heap.takeSlot (classFor size align).toNat s.slabs = none ∧
           pagesIn m s.slabs (classFor size align).toNat = [] := by
@@ -485,26 +486,28 @@ theorem allocMem_spec {m : Mem} {e : UInt64} {s : State} (r : Repr m e.toNat s)
         obtain ⟨t1, t2, span, slabs, t3, t4, t5, t6⟩ := takeFirst_spec k3 h4 k4
         have em : m' = takeFirst _ e _ ⟨_, k3⟩ h4 k4 := by
           simp only [m', allocMem, Mem.get_eq]
-          rw [if_pos h1, dif_pos ⟨h2, h3⟩, dif_pos hc, dif_pos hhg, dif_pos (by simpa using hd)]
+          rw [ite_eq_left h1, dite_eq_left ⟨h2, h3⟩, dite_eq_left hc, dite_eq_left hhg,
+            dite_eq_left (by simpa using hd)]
         have ex : x = ({ s with tree, slabs }, .allocated span) := by
           simp only [x, Cada.Heap.exec, Cada.Heap.alloc, h5, n1, k2, t3]
         rw [em, ex]
         exact ⟨t6, reply_ok t1 t4 t5, fun c f hc hf => (t2 c f hc hf).trans (k1 c f hc hf)⟩
       · have em : m' = addSlab m e (classFor size align) 0 ⟨s, r⟩ h4 h0 := by
           simp only [m', allocMem, Mem.get_eq]
-          rw [if_pos h1, dif_pos ⟨h2, h3⟩, dif_pos hc, dif_pos hhg, dif_neg (by simpa using hd)]
+          rw [ite_eq_left h1, dite_eq_left ⟨h2, h3⟩, dite_eq_left hc, dite_eq_left hhg,
+            dite_eq_right (by simpa using hd)]
         rcases addSlab_spec r h4 h0 (by rw [n2]; rfl) with ⟨k, _⟩ | ⟨k1, k2, k3, y, k4⟩
         · exact absurd k hd
         · have ex : x = (s, .refused .exhausted) := by
             simp only [x, Cada.Heap.exec, Cada.Heap.alloc, h5, n1, k4]
           rw [em, ex]
           exact ⟨k2, reply_no k1, k3⟩
-    · have hhg : ¬ getRow m e (classFor size align) 4 hs hc (by decide) = 0 := by
+    · have hhg : ¬ getRow m e (classFor size align) 4 hs (UInt64.lt_iff_toNat_lt.mp hc) (by decide) = 0 := by
         rw [getRow_eq]; exact fun x => hh (eq_zero_iff.mp x)
       obtain ⟨t1, t2, span, slabs, t3, t4, t5, t6⟩ := takeFirst_spec r h4 hh
       have em : m' = takeFirst m e _ ⟨s, r⟩ h4 hh := by
         simp only [m', allocMem, Mem.get_eq]
-        rw [if_pos h1, dif_pos ⟨h2, h3⟩, dif_pos hc, dif_neg hhg]
+        rw [ite_eq_left h1, dite_eq_left ⟨h2, h3⟩, dite_eq_left hc, dite_eq_right hhg]
       have ex : x = ({ s with slabs }, .allocated span) := by
         simp only [x, Cada.Heap.exec, Cada.Heap.alloc, h5, t3]
       rw [em, ex]
@@ -514,7 +517,7 @@ theorem allocMem_spec {m : Mem} {e : UInt64} {s : State} (r : Repr m e.toNat s)
     have em : m' = allocBlock m e (orderFrom (if size < align then align else size) (m.read 4))
         ⟨s, r⟩ := by
       simp only [m', allocMem, Mem.get_eq, UInt64.reduceToNat]
-      rw [if_pos h1, dif_neg h2]
+      rw [ite_eq_left h1, dite_eq_right h2]
     rcases k2 with ⟨a1, b, tree, a2, a3, a4, a5⟩ | ⟨a1, a2, y, a3⟩
     · have ex : x = ({ s with tree, large := b :: s.large }, .allocated ⟨b.offset, b.size⟩) := by
         simp only [x, Cada.Heap.exec, Cada.Heap.alloc, h3, a2]
