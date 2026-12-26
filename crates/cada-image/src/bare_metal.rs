@@ -132,8 +132,8 @@ const POOL_BUDGETS: [u64; 21] = {
 /// The budgets of the block tree's rows. `plan_merge` and the rows for each block pass
 /// over a tree node by node. That loop costs the core more than Rust, and its calls are made
 /// when a domain is created or when nothing else is to do.
-const TREE_BUDGETS: [u64; 21] = {
-    let mut budgets = [BUDGET; 21];
+const TREE_BUDGETS: [u64; 22] = {
+    let mut budgets = [BUDGET; 22];
     budgets[8] = WALK_BUDGET;
     budgets[10] = WALK_BUDGET;
     budgets[12] = WALK_BUDGET;
@@ -427,7 +427,7 @@ fn measure_cheapest<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<[u64; 
 
 /// Measures each call on a tree with half of its first root taken in smallest
 /// blocks, so that the walks go to the bottom.
-fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<21>> {
+fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<22>> {
     use tree::replay::Subject;
     const NONE: Extent = Extent {
         offset: 0,
@@ -493,6 +493,13 @@ fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<21>>
         wanted[order as usize] = 2;
     }
     let fits = count(pairs, |_| good &= tree.fits(&wanted).is_ok());
+    // One take makes every merge of the free half.
+    let divided = tree.divided();
+    let start = retired();
+    let half = tree.take(29).ok()?;
+    let merging = retired() - start;
+    let merged_each = merging * CALLS / divided.checked_sub(tree.divided()).filter(|&n| n > 0)?;
+    good &= tree.release(M::Tree::hold(half)?).is_ok();
     // Every merge is made, so that what is free is in few blocks.
     while let Some(step) = tree.plan_merge() {
         taken &= tree.commit(step).is_ok();
@@ -554,6 +561,7 @@ fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<21>>
         ("cheapest, for each region of 3 merges", regions),
         ("plan_at, for a merge", at_merge),
         ("plan_at, for a split", at_split),
+        ("take, for each merge it needs", merged_each),
     ])
 }
 

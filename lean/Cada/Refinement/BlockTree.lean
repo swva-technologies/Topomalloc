@@ -3,6 +3,7 @@ import Cada.Core.TreeStart
 import Cada.Core.TreeFits
 import Cada.Core.TreeMerge
 import Cada.Core.TreePlace
+import Cada.Refinement.Carve
 import Cada.Theorems.Placement
 
 /-!
@@ -45,57 +46,6 @@ theorem findSome_range {α : Type} {f : Nat → Option α} {n r : Nat} {v : α} 
     List.range_succ_eq_map]
   · simp [h]
   · intro s hs; exact hn s (List.mem_range.mp hs)
-
-theorem updateRoots_none {target : Block} {f : Tree → Option Tree} :
-    ∀ {rs : List (Block × Tree)}, (∀ p ∈ rs, p.2.update target f p.1.offset p.1.order = none) →
-    updateRoots target f rs = none := by
-  intro rs
-  induction rs with
-  | nil => intro _; rfl
-  | cons p rest ih =>
-    intro h
-    rw [updateRoots, h p (List.mem_cons_self ..), ih fun q hq => h q (List.mem_cons_of_mem _ hq)]
-    rfl
-
-/-- Only the root that contains the target can change. -/
-theorem updateRoots_at {target : Block} {f : Tree → Option Tree} :
-    ∀ {rs : List (Block × Tree)} {r : Nat} (hr : r < rs.length),
-    (∀ s (hs : s < rs.length), s ≠ r → rs[s].2.update target f rs[s].1.offset rs[s].1.order = none) →
-    updateRoots target f rs =
-      (rs[r].2.update target f rs[r].1.offset rs[r].1.order).map fun t => rs.set r (rs[r].1, t) := by
-  intro rs
-  induction rs with
-  | nil => intro r hr; simp at hr
-  | cons p rest ih =>
-    intro r hr h
-    cases r with
-    | zero =>
-      simp only [updateRoots, List.getElem_cons_zero]
-      cases hu : p.2.update target f p.1.offset p.1.order with
-      | some t => simp
-      | none =>
-        rw [updateRoots_none]
-        · rfl
-        · intro q hq
-          obtain ⟨s, hs, rfl⟩ := List.getElem_of_mem hq
-          exact h (s + 1) (by simpa using hs) (by omega)
-    | succ r =>
-      have h0 := h 0 (by simp) (by omega)
-      simp only [List.getElem_cons_zero] at h0
-      simp only [updateRoots, h0, List.getElem_cons_succ]
-      rw [ih (by simpa using hr) fun s hs hne => h (s + 1) (by simpa using hs) (by omega)]
-      rw [Option.map_map]
-      rfl
-
-theorem update_outside {m₀ l x : Nat} {t : Tree} {b : Block} {f : Tree → Option Tree}
-    (hw : t.WellFormed m₀ (l + m₀)) (h : ¬ (x ≤ b.offset ∧ b.offset < x + 2 ^ (l + m₀))) :
-    t.update b f x (l + m₀) = none := by
-  cases hu : t.update b f x (l + m₀) with
-  | none => rfl
-  | some t' =>
-    obtain ⟨j, k, s, c, _, hf⟩ := Focus.of_update (i := 1) t hw hu
-    have := hf.range; have := Nat.two_pow_pos (k + m₀)
-    exact absurd ⟨by omega, by omega⟩ h
 
 theorem Wf.wellFormed {m : Mem} (h : Wf m) {r : Nat} (hr : r < count m) :
     (treeOf m r).WellFormed (minOf m) (levelOf m r + minOf m) :=
@@ -428,6 +378,80 @@ theorem stepOf_take {kind : UInt64} {b b' : Block} : stepOf kind b = .take b' �
   · rw [ite_eq_right h0]; repeat' split
     all_goals simp [h0]
 
+/-- With a free block that is large enough, `carveAt` ends where the specification's loop does:
+it makes every split and the take. -/
+theorem carveAt_eq (p : BlockTree) {off ord o : UInt64}
+    (hb : bestFit o.toNat p.state.free = some ⟨off.toNat, ord.toNat⟩)
+    (hm : p.state.minOrder ≤ o.toNat) {n : Nat} (hn : p.state.distance o.toNat < n) :
+    let d := Cada.BlockTree.drive (fun _ _ => ((), true)) o.toNat n () p.state
+    d.state = (carveAt p off ord o).state ∧
+      d.result = .ok ⟨off.toNat, o.toNat⟩ ∧ (carveAt p off ord o).takeReply = .ok ⟨off.toNat, o.toNat⟩ := by
+  have h := p.wf
+  have hi : p.state.Invariant := h.invariant
+  obtain ⟨g1, g2, -⟩ := Cada.BlockTree.bestFit_some hb
+  simp only at g2
+  have hd : p.state.distance o.toNat = ord.toNat - o.toNat := by
+    unfold State.distance; rw [hb]
+  have hf := findRoot_spec h off 0 (by simp)
+  -- the block is in a root, and `findRoot` finds it
+  have hr' : (findRoot p.mem h off 0).toNat < count p.mem := by
+    obtain ⟨q, hq, hbq⟩ := Cada.BlockTree.mem_free.mp g1
+    obtain ⟨s, hs, rfl⟩ := List.mem_map.mp hq
+    have hs := List.mem_range.mp hs
+    obtain ⟨hw, hdv⟩ := hi.root hq
+    have := Cada.BlockTree.Tree.free_within _ hw hdv _ hbq
+    refine Decidable.byContradiction fun hge => hf.2.2 (by omega) s (by simp) hs ?_
+    have := Nat.two_pow_pos ord.toNat
+    simp only [Cada.BlockTree.Tree.Within, rootOf] at *
+    exact ⟨by omega, by omega⟩
+  have hc := hf.2.1 hr'
+  have hlen : p.state.roots.length = count p.mem := by simp [BlockTree.state, stateOf]
+  have hget : ∀ (hr : (findRoot p.mem h off 0).toNat < p.state.roots.length),
+      p.state.roots[(findRoot p.mem h off 0).toNat] = (rootOf p.mem (findRoot p.mem h off 0).toNat,
+        treeOf p.mem (findRoot p.mem h off 0).toNat) := by
+    intro hr; simp [BlockTree.state, stateOf]
+  obtain ⟨t, k1, k2, k3⟩ := drive_free (r := (findRoot p.mem h off 0).toNat)
+    (n := ord.toNat - o.toNat) hi (by rw [hlen]; exact hr') (by simp only; omega) hb hm
+    (by rw [hget]; exact hc) (fuel := n) (by omega)
+  rw [hget] at k1 k2
+  have hs := carveIn_spec h _ hr' off ord o hc
+  have hs := hs.resolve_right fun g => g.1 ⟨hm, g2⟩
+  unfold Carved at hs
+  have k1 : (treeOf p.mem (findRoot p.mem h off 0).toNat).update ⟨off.toNat, ord.toNat⟩
+    (carving (ord.toNat - o.toNat)) (offsetOf p.mem (findRoot p.mem h off 0).toNat)
+    (levelOf p.mem (findRoot p.mem h off 0).toNat + minOf p.mem) = some t := k1
+  rw [k1] at hs
+  obtain ⟨-, r0, r2, r3, es⟩ := hs
+  have hr : findRoot p.mem h off 0 < p.mem.get 5 (by have := h.table; simp; omega) := by
+    simpa [count, UInt64.lt_iff_toNat_lt] using hr'
+  have ec : (carveAt p off ord o).mem = carveIn p.mem h _ hr' off ord o hc := by
+    unfold carveAt; simp only; rw [dite_eq_left hr]
+  refine ⟨?_, k3, ?_⟩
+  · rw [k2, show (carveAt p off ord o).state = stateOf (carveAt p off ord o).mem from rfl, ec, es]
+    rfl
+  · simp only [BlockTree.takeReply, ec, r0, r2, r3, UInt64.toNat_zero, ite_true]
+
+/-- No plan is to release a block. -/
+theorem plan_no_release {s : State} {k : Nat} {step : Step}
+    (h : Cada.BlockTree.plan s k = .ok step) (b : Block) : step ≠ .release b := by
+  rintro rfl
+  unfold Cada.BlockTree.plan at h
+  repeat' split at h
+  all_goals simp at h
+
+/-- A step whose kind has no bit 1 is on a free block, unless it is a release. -/
+theorem stepOf_free {kind : UInt64} (h : kind &&& 2 = 0) {b : Block}
+    (hr : ∀ c, stepOf kind b ≠ .release c) :
+    stepOf kind b = .take b ∨ stepOf kind b = .split b := by
+  unfold stepOf at *
+  by_cases h0 : kind = 0
+  · exact .inl (ite_eq_left h0)
+  · by_cases h1 : kind = 1
+    · exact .inr (by rw [ite_eq_right h0, ite_eq_left h1])
+    · have h2 : ¬ kind = 2 := fun e => by rw [e] at h; exact absurd h (by decide)
+      rw [ite_eq_right h0, ite_eq_right h1, ite_eq_right h2] at hr
+      exact absurd rfl (hr b)
+
 /-- The loop is the specification's, with any number of steps that is enough. -/
 theorem takeLoop_eq (p : BlockTree) (o fuel : UInt64) : ∀ {n : Nat},
     p.state.distance o.toNat < fuel.toNat → p.state.distance o.toNat < n →
@@ -438,7 +462,7 @@ theorem takeLoop_eq (p : BlockTree) (o fuel : UInt64) : ∀ {n : Nat},
         | .error r => .error (.refused r)) := by
   induction p, fuel using takeLoop.induct (o := o) with
   | case1 p fuel hf q hs =>
-    rename_i h0 kind hk
+    rename_i h0 kind hk2 hk
     intro n h1 h2
     obtain ⟨n, rfl⟩ : ∃ m, n = m + 1 := ⟨n - 1, by omega⟩
     obtain ⟨es, hp⟩ := plan_cases p o
@@ -453,7 +477,7 @@ theorem takeLoop_eq (p : BlockTree) (o fuel : UInt64) : ∀ {n : Nat},
         ((plan p o).mem.read 2) ((plan p o).mem.read 3) := by
       rw [takeLoop, dite_eq_left hf]
       simp only [Mem.get_eq, UInt64.reduceToNat]
-      rw [ite_eq_left h0, ite_eq_left hk']
+      rw [ite_eq_left h0, ite_eq_left (by rw [hk']; decide), ite_eq_left hk']
     have hst : stepOf ((plan p o).mem.read 1) ⟨((plan p o).mem.read 2).toNat,
         ((plan p o).mem.read 3).toNat⟩ = .take ⟨((plan p o).mem.read 2).toNat,
         ((plan p o).mem.read 3).toNat⟩ := stepOf_take.mpr ⟨hk', rfl⟩
@@ -463,24 +487,44 @@ theorem takeLoop_eq (p : BlockTree) (o fuel : UInt64) : ∀ {n : Nat},
     rw [hst] at hp hc
     simp [Cada.BlockTree.drive, hp, hc]
   | case2 p fuel hf q hs =>
-    rename_i h0 kind r hk ih
+    rename_i h0 kind hk2 hk
+    intro n h1 h2
+    obtain ⟨es, hp⟩ := plan_cases p o
+    simp only [Mem.get_eq, q, UInt64.reduceToNat] at h0
+    have hp := (hp.resolve_right fun h => h.1 h0).2
+    have hk' : ¬ (plan p o).mem.read 1 = 0 := by simpa [kind, q] using hk
+    have hk2 : (plan p o).mem.read 1 &&& 2 = 0 := by simpa [kind, q] using hk2
+    have el : takeLoop p o fuel = carveAt (plan p o) ((plan p o).mem.read 2)
+        ((plan p o).mem.read 3) o := by
+      rw [takeLoop, dite_eq_left hf]
+      simp only [Mem.get_eq, UInt64.reduceToNat]
+      rw [ite_eq_left h0, ite_eq_left hk2, ite_eq_right hk']
+    obtain ⟨hm, hb⟩ := plan_free hp (stepOf_free hk2 (plan_no_release hp))
+    rw [← es] at hm hb h2
+    obtain ⟨g1, g2, g3⟩ := carveAt_eq (plan p o) hb hm h2
+    rw [el, ← es, g3]
+    exact ⟨g1, g2⟩
+  | case3 p fuel hf q hs =>
+    rename_i h0 kind off ord hk ih
     intro n h1 h2
     obtain ⟨n, rfl⟩ : ∃ m, n = m + 1 := ⟨n - 1, by omega⟩
     obtain ⟨es, hp⟩ := plan_cases p o
     simp only [Mem.get_eq, q, UInt64.reduceToNat] at h0
     have hp := (hp.resolve_right fun h => h.1 h0).2
     obtain ⟨s', hc, hd⟩ := Cada.BlockTree.plan_progress (s := p.state) p.wf.invariant hp
-    have hk' : ¬ (plan p o).mem.read 1 = 0 := by simpa [kind, q] using hk
+    have hk2 : ¬ (plan p o).mem.read 1 &&& 2 = 0 := by simpa [kind, q] using hk
+    have hk' : ¬ (plan p o).mem.read 1 = 0 := fun e => hk2 (by rw [e]; decide)
     have hd := hd.resolve_left fun ⟨b, h, _⟩ => hk' (stepOf_take.mp h).1
     have hc' := hc
     rw [← es] at hc'
     obtain ⟨e1, e2⟩ := commit_done hc'
+    generalize hr : commit q kind off ord = r at ih
     have er : r = commit (plan p o) ((plan p o).mem.read 1)
-        ((plan p o).mem.read 2) ((plan p o).mem.read 3) := by simp [r, kind, q]
+        ((plan p o).mem.read 2) ((plan p o).mem.read 3) := by rw [← hr]; simp [kind, off, ord, q]
     have el : takeLoop p o fuel = takeLoop r o (fuel - 1) := by
       rw [takeLoop, dite_eq_left hf, er]
       simp only [Mem.get_eq, UInt64.reduceToNat]
-      rw [ite_eq_left h0, ite_eq_right hk']
+      rw [ite_eq_left h0, ite_eq_right hk2]
     have hf' : 0 < fuel.toNat := hf
     rw [← er] at e1
     have := ih (n := n) (by rw [e1, pred_toNat hf']; omega) (by rw [e1]; omega)
@@ -493,7 +537,7 @@ theorem takeLoop_eq (p : BlockTree) (o fuel : UInt64) : ∀ {n : Nat},
     | split b => exact this
     | merge b => exact this
     | release b => exact this
-  | case3 p fuel hf q hs =>
+  | case4 p fuel hf q hs =>
     rename_i h0
     intro n h1 h2
     obtain ⟨n, rfl⟩ : ∃ m, n = m + 1 := ⟨n - 1, by omega⟩
@@ -508,7 +552,7 @@ theorem takeLoop_eq (p : BlockTree) (o fuel : UInt64) : ∀ {n : Nat},
       fun e => h0 (UInt64.toNat_inj.mp (by simpa using e))
     rw [el]
     simp [Cada.BlockTree.drive, hp, es, BlockTree.takeReply, h0']
-  | case4 p fuel hf =>
+  | case5 p fuel hf =>
     intro n h1 _
     have hf' : ¬ 0 < fuel.toNat := hf
     omega

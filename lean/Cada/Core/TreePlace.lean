@@ -67,6 +67,20 @@ theorem commit_keeps (p : BlockTree) (kind off ord : UInt64) :
     Keeps p.mem (commit p kind off ord).mem :=
   ⟨commit_size .., fun _ _ hq => commit_other p kind off ord hq⟩
 
+theorem carveAt_size (p : BlockTree) (off ord o : UInt64) :
+    (carveAt p off ord o).mem.size = p.mem.size := by
+  unfold carveAt
+  simp only
+  split
+  · simp only [carveIn]
+    repeat' split
+    all_goals simp [status, answer]
+  · simp [status]
+
+theorem carveAt_keeps (p : BlockTree) (off ord o : UInt64) :
+    Keeps p.mem (carveAt p off ord o).mem :=
+  ⟨carveAt_size .., fun _ h4 hq => carveAt_other p off ord o h4 hq⟩
+
 theorem plan_keeps (p : BlockTree) (o : UInt64) : Keeps p.mem (plan p o).mem :=
   .of_quiet (planMem_quiet p.wf o)
 
@@ -74,19 +88,25 @@ theorem takeLoop_keeps (p : BlockTree) (o fuel : UInt64) :
     Keeps p.mem (takeLoop p o fuel).mem := by
   induction p, fuel using takeLoop.induct (o := o) with
   | case1 p fuel hf q hs =>
-    rename_i h0 kind hk
+    rename_i h0 kind hk2 hk
     rw [takeLoop, dite_eq_left hf]
-    exact (ite_eq_left h0).symm ▸ (ite_eq_left hk).symm ▸ (plan_keeps p o).trans p.wf (commit_keeps ..)
+    exact (ite_eq_left h0).symm ▸ (ite_eq_left hk2).symm ▸ (ite_eq_left hk).symm ▸
+      (plan_keeps p o).trans p.wf (commit_keeps ..)
   | case2 p fuel hf q hs =>
-    rename_i h0 kind r hk ih
+    rename_i h0 kind hk2 hk
+    rw [takeLoop, dite_eq_left hf]
+    exact (ite_eq_left h0).symm ▸ (ite_eq_left hk2).symm ▸ (ite_eq_right hk).symm ▸
+      (plan_keeps p o).trans p.wf (carveAt_keeps ..)
+  | case3 p fuel hf q hs =>
+    rename_i h0 kind off ord hk ih
     rw [takeLoop, dite_eq_left hf]
     exact (ite_eq_left h0).symm ▸ (ite_eq_right hk).symm ▸
       ((plan_keeps p o).trans p.wf (commit_keeps ..)).trans p.wf ih
-  | case3 p fuel hf q hs =>
+  | case4 p fuel hf q hs =>
     rename_i h0
     rw [takeLoop, dite_eq_left hf]
     exact (ite_eq_right h0).symm ▸ plan_keeps p o
-  | case4 p fuel hf =>
+  | case5 p fuel hf =>
     rw [takeLoop, dite_eq_right hf]
     exact .of_quiet (status_quiet (by have := p.wf.table; omega) 3)
 
