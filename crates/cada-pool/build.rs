@@ -17,8 +17,8 @@ const CALLS: &[Call] = &[
     Call {
         name: "start",
         module: "PoolStart",
-        rust: "(capacity: u64, batch: u64, first: u64, last: u64, memory: *mut u64) -> *mut u64",
-        c: "lean_object *(uint64_t, uint64_t, uint64_t, uint64_t, lean_object *)",
+        rust: "(capacity: u64, batch: u64, first: u64, last: u64, name: u64, memory: *mut u64) -> *mut u64",
+        c: "lean_object *(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, lean_object *)",
     },
     Call {
         name: "take",
@@ -80,6 +80,30 @@ const CALLS: &[Call] = &[
         rust: "(pool: *mut u64) -> *mut u64",
         c: "lean_object *(lean_object *)",
     },
+    Call {
+        name: "resolve_ticket",
+        module: "PoolTicket",
+        rust: "(pool: *mut u64, name: u64, handle: u64) -> *mut u64",
+        c: "lean_object *(lean_object *, uint64_t, uint64_t)",
+    },
+    Call {
+        name: "release_ticket",
+        module: "PoolTicket",
+        rust: "(pool: *mut u64, name: u64, handle: u64) -> *mut u64",
+        c: "lean_object *(lean_object *, uint64_t, uint64_t)",
+    },
+    Call {
+        name: "close_ticket",
+        module: "PoolTicket",
+        rust: "(pool: *mut u64, name: u64, handle: u64) -> *mut u64",
+        c: "lean_object *(lean_object *, uint64_t, uint64_t)",
+    },
+    Call {
+        name: "reuse_ticket",
+        module: "PoolTicket",
+        rust: "(pool: *mut u64, name: u64, handle: u64) -> *mut u64",
+        c: "lean_object *(lean_object *, uint64_t, uint64_t)",
+    },
 ];
 
 fn main() {
@@ -93,6 +117,7 @@ fn main() {
             "PoolTake",
             "PoolGive",
             "PoolClose",
+            "PoolTicket",
             "PoolStart",
             "PoolEnd",
             "PoolRun",

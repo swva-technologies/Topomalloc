@@ -89,5 +89,9 @@ without Lean's runtime. The cores here do the same, and keep state as well:
   proof of it, so the import audit lets a core import a refinement. `cada-heap` depends on
   `cada-tree`, whose crate links the tree's core once. The check that the heap stands alone
   includes the parts of the tree that it calls.
+- The Rust crates also compute each core's size as a constant function, so that a caller can
+  size an array with it. Only the pool has a compiled size function, and its `start` relies on
+  that one alone, so a wrong constant could only make `start` refuse. A test compares the two
+  for every capacity.
 - Cores may multiply and divide 64-bit words, which the heap needs for slot numbers. Lean
   compiles a product to C's `*`, and a quotient to a test for zero and C's `/`.

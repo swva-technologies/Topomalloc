@@ -6,9 +6,10 @@
 use cada_pool::Handle;
 
 /// Where the parts are; see `Cada.Core.Pool`.
-const TOP: usize = 4;
-const MIDDLE: usize = 5;
-const SLOTS: usize = 21;
+const NAME: usize = 4;
+const TOP: usize = 5;
+const MIDDLE: usize = 6;
+const SLOTS: usize = 22;
 
 /// The word that holds the last generation above 16 bits.
 const LIMITS: usize = 3;
@@ -37,15 +38,18 @@ const fn lowest(word: u64) -> usize {
 }
 
 impl<'a> Direct<'a> {
-    /// Starts a pool with every slot free and the generations from `first` to `last`.
+    /// Starts a pool with every slot free, this name and the generations from `first` to
+    /// `last`.
     pub(crate) fn start(
         memory: &'a mut [u64],
         capacity: usize,
         batch: usize,
         (first, last): (u64, u64),
+        name: u64,
     ) -> Self {
         memory.fill(0);
         memory[LIMITS] = last << 16;
+        memory[NAME] = name;
         let mut pool = Self {
             memory,
             capacity,
@@ -335,6 +339,42 @@ impl<'a> Direct<'a> {
         let last = word == (self.memory[LIMITS] >> 16) * 2 + 1;
         self.memory[SLOTS + i] = if last { RETIRED } else { word + 1 };
         !last
+    }
+
+    /// The slot a ticket names.
+    #[inline(never)]
+    pub(crate) fn resolve_ticket(&self, name: u64, handle: u64) -> Option<usize> {
+        if self.memory[NAME] != name {
+            return None;
+        }
+        self.resolve_inline(handle)
+    }
+
+    /// Gives back the slot a ticket names.
+    #[inline(never)]
+    pub(crate) fn release_ticket(&mut self, name: u64, handle: u64) -> Option<()> {
+        if self.memory[NAME] != name {
+            return None;
+        }
+        self.release(handle)
+    }
+
+    /// Closes the slot a ticket names.
+    #[inline(never)]
+    pub(crate) fn close_ticket(&mut self, name: u64, handle: u64) -> Option<()> {
+        if self.memory[NAME] != name {
+            return None;
+        }
+        self.close(handle)
+    }
+
+    /// Lets the slot closed under a ticket be taken again.
+    #[inline(never)]
+    pub(crate) fn reuse_ticket(&mut self, name: u64, handle: u64) -> Option<()> {
+        if self.memory[NAME] != name {
+            return None;
+        }
+        self.reuse(handle)
     }
 
     /// [`Self::resolve`], for use inside another call.

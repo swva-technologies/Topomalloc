@@ -2,6 +2,7 @@
 import Cada.Spec.Block
 import Cada.Spec.BlockTree
 import Cada.Spec.Pool
+import Cada.Spec.PoolTicket
 import Cada.Spec.Heap
 import Cada.Theorems.Tree
 import Cada.Theorems.BlockTree
@@ -9,6 +10,8 @@ import Cada.Theorems.Placement
 import Cada.Theorems.Admission
 import Cada.Theorems.Division
 import Cada.Theorems.Pool
+import Cada.Theorems.PoolCounts
+import Cada.Theorems.PoolTicket
 import Cada.Theorems.Heap
 import Cada.Core.Memory
 import Cada.Core.Word
@@ -21,6 +24,7 @@ import Cada.Core.PoolRun
 import Cada.Core.PoolStart
 import Cada.Core.PoolEnd
 import Cada.Core.PoolClose
+import Cada.Core.PoolTicket
 import Cada.Core.NodeWord
 import Cada.Core.TreeShape
 import Cada.Core.TreeEdit
@@ -49,6 +53,7 @@ import Cada.Core.HeapStart
 import Cada.Core.HeapReserve
 import Cada.Core.Heap
 import Cada.Refinement.Pool
+import Cada.Refinement.PoolTicket
 import Cada.Refinement.BlockTree
 import Cada.Refinement.Division
 import Cada.Refinement.Heap

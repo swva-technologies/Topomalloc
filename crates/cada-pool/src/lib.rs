@@ -46,6 +46,26 @@
 //! assert_eq!(pool.resolve(slot.handle()), Ok(0));
 //! ```
 //!
+//! A program with several pools can also give each a name, and send a [`Ticket`] instead of
+//! a handle. The core compares the name before it looks at the handle, so another pool's
+//! ticket is refused, and so is one from before a restart if the new pool has a new name.
+//! That is proved for the compiled code (`Cada.Core.Pool.other_name_stale`). That no two
+//! pools have the same name is for the program to see to:
+//!
+//! ```
+//! # use cada_pool::{Generations, Pool, Ticket};
+//! const WORDS: usize = Pool::<()>::words(64, 8).unwrap(); // sizes are constants
+//! let (mut m, mut n) = ([0; WORDS], [0; WORDS]);
+//! let mut a = Pool::<()>::start_named(&mut m, 64, 8, Generations::ALL, 1).unwrap();
+//! let mut b = Pool::<()>::start_named(&mut n, 64, 8, Generations::ALL, 2).unwrap();
+//!
+//! let (slot, other) = (a.take().unwrap(), b.take().unwrap());
+//! let sent = a.ticket(&slot).to_words(); // two numbers, which may leave the process
+//! assert_eq!(slot.handle(), other.handle()); // a handle does not say which pool
+//! assert_eq!(a.resolve_ticket(Ticket::from_words(sent)), Ok(slot.index()));
+//! assert!(b.resolve_ticket(Ticket::from_words(sent)).is_err());
+//! ```
+//!
 //! Something outside the program may still use a slot after its holder is done, such as a
 //! device that writes to the buffer of that slot. Then give the slot back in two steps.
 //! [`Pool::close`] ends its handle at once and keeps the slot out of use. [`Pool::reuse`]
@@ -107,6 +127,13 @@ const BAD_RUN: u64 = 3;
 /// The status of a search that found a closed slot.
 const CLOSED: u64 = 4;
 
+/// The most slots a pool can have.
+const MOST_SLOTS: u32 = 1 << 16;
+/// The words before the slots': the answer, what is fixed at start, and the index's summary.
+const HEAD: usize = 22;
+/// The word that holds the pool's name.
+const NAME: usize = 4;
+
 /// The name of a slot as it may leave the process: 16 bits of index below 48
 /// bits of generation. Any number is a handle; only the pool can say whether it
 /// names a slot that is held.
@@ -130,6 +157,43 @@ impl Handle {
     const fn index(self) -> u16 {
         let [low, high, ..] = self.0.to_le_bytes();
         u16::from_le_bytes([low, high])
+    }
+}
+
+/// A handle under the name of its pool, for a program with more than one. Any two numbers
+/// are a ticket; only a pool can say whether they name a slot that it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Ticket {
+    name: u64,
+    handle: Handle,
+}
+
+impl Ticket {
+    /// Reads two words that came from outside: the pool's name, then the handle.
+    #[must_use]
+    pub const fn from_words([name, handle]: [u64; 2]) -> Self {
+        Self {
+            name,
+            handle: Handle(handle),
+        }
+    }
+
+    /// The words to send.
+    #[must_use]
+    pub const fn to_words(self) -> [u64; 2] {
+        [self.name, self.handle.0]
+    }
+
+    /// The name of the pool that it says it is from.
+    #[must_use]
+    pub const fn name(self) -> u64 {
+        self.name
+    }
+
+    /// The handle.
+    #[must_use]
+    pub const fn handle(self) -> Handle {
+        self.handle
     }
 }
 
@@ -299,8 +363,20 @@ impl<'a, T> Pool<'a, T> {
     /// How many words of memory a pool of `capacity` slots needs, when a call to
     /// [`take_many`](Self::take_many) may take up to `batch` slots. `None` if there
     /// can be no such pool.
+    ///
+    /// This is a constant, so that it can be the length of an array. The core works the
+    /// number out for itself, with a proof, and a start relies only on that.
     #[must_use]
-    pub fn words(capacity: u32, batch: u32) -> Option<usize> {
+    pub const fn words(capacity: u32, batch: u32) -> Option<usize> {
+        if capacity > MOST_SLOTS || batch == 0 || batch > capacity {
+            return None;
+        }
+        let slots = capacity as usize;
+        Some(HEAD + slots + slots.div_ceil(64) + batch as usize)
+    }
+
+    /// The same number from the core.
+    fn proved_words(capacity: u32, batch: u32) -> Option<usize> {
         // SAFETY: the call takes and returns words and touches no memory.
         let words = unsafe { linked::cada_pool_words(capacity.into(), batch.into()) };
         usize::try_from(words).ok().filter(|&n| n != 0)
@@ -328,7 +404,22 @@ impl<'a, T> Pool<'a, T> {
         batch: u32,
         generations: Generations,
     ) -> Result<Self, StartError> {
-        let words = Self::words(capacity, batch).ok_or(StartError::Shape)?;
+        Self::start_named(memory, capacity, batch, generations, 0)
+    }
+
+    /// Starts a pool, as [`start_in`](Self::start_in) does, and gives it a name, which it
+    /// keeps. It refuses for ever each [`Ticket`] with another name.
+    ///
+    /// A pool cannot know the names of others. So give each pool of a program a name that no
+    /// other pool has or had, also before a restart. The other ways to start name it 0.
+    pub fn start_named(
+        memory: &'a mut [u64],
+        capacity: u32,
+        batch: u32,
+        generations: Generations,
+        name: u64,
+    ) -> Result<Self, StartError> {
+        let words = Self::proved_words(capacity, batch).ok_or(StartError::Shape)?;
         let memory = memory.get_mut(..words).ok_or(StartError::Memory(words))?;
         // The last `batch` words hold a batch; `words` is more than `batch`.
         let batch_at = usize::try_from(batch).map_or(0, |b| words.saturating_sub(b));
@@ -341,6 +432,7 @@ impl<'a, T> Pool<'a, T> {
                 batch.into(),
                 generations.first,
                 generations.last,
+                name,
                 memory.as_mut_ptr(),
             );
         }
@@ -504,6 +596,80 @@ impl<'a, T> Pool<'a, T> {
         }
     }
 
+    /// The pool's name.
+    #[inline]
+    #[must_use]
+    pub fn name(&self) -> u64 {
+        self.word(NAME)
+    }
+
+    /// The ticket of a slot of this pool.
+    #[inline]
+    #[must_use]
+    pub fn ticket(&self, slot: &Slot<T>) -> Ticket {
+        Ticket {
+            name: self.name(),
+            handle: slot.handle,
+        }
+    }
+
+    /// The slot a ticket names, if it has this pool's name and the slot is held under its
+    /// handle now.
+    #[inline]
+    pub fn resolve_ticket(&mut self, ticket: Ticket) -> Result<u16, Stale> {
+        let Ticket { name, handle } = ticket;
+        // SAFETY: as in `take`.
+        unsafe { linked::cada_pool_resolve_ticket(self.memory.as_mut_ptr(), name, handle.0) };
+        if self.word(0) == DONE {
+            Ok(handle.index())
+        } else {
+            Err(Stale)
+        }
+    }
+
+    /// Gives back the slot a ticket names, if it has this pool's name and the slot is held
+    /// under its handle now.
+    #[inline]
+    pub fn release_ticket(&mut self, ticket: Ticket) -> Result<(), Stale> {
+        let Ticket { name, handle } = ticket;
+        // SAFETY: as in `take`.
+        unsafe { linked::cada_pool_release_ticket(self.memory.as_mut_ptr(), name, handle.0) };
+        if self.word(0) == DONE {
+            Ok(())
+        } else {
+            Err(Stale)
+        }
+    }
+
+    /// Closes the slot a ticket names, as [`close_handle`](Self::close_handle) does, if it has
+    /// this pool's name.
+    #[inline]
+    pub fn close_ticket(&mut self, ticket: Ticket) -> Result<(), Stale> {
+        let Ticket { name, handle } = ticket;
+        // SAFETY: as in `take`.
+        unsafe { linked::cada_pool_close_ticket(self.memory.as_mut_ptr(), name, handle.0) };
+        if self.word(0) == DONE {
+            Ok(())
+        } else {
+            Err(Stale)
+        }
+    }
+
+    /// Lets the slot that was closed under this ticket be taken again, if it has this pool's
+    /// name. As with [`reuse_handle`](Self::reuse_handle), a ticket that a client sent is no
+    /// reason to call this.
+    #[inline]
+    pub fn reuse_ticket(&mut self, ticket: Ticket) -> Result<(), Stale> {
+        let Ticket { name, handle } = ticket;
+        // SAFETY: as in `take`.
+        unsafe { linked::cada_pool_reuse_ticket(self.memory.as_mut_ptr(), name, handle.0) };
+        if self.word(0) == DONE {
+            Ok(())
+        } else {
+            Err(Stale)
+        }
+    }
+
     /// Finds the first slot from index `from` on that is held or closed. `None` if there is
     /// none.
     ///
@@ -644,6 +810,7 @@ impl<'a, T> Pool<'a, T> {
 impl<T> fmt::Debug for Pool<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Pool")
+            .field("name", &self.name())
             .field("capacity", &self.word(2))
             .field("last_generation", &(self.word(3) >> 16))
             .finish_non_exhaustive()
@@ -657,21 +824,76 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_constant_size_is_the_one_that_is_proved() {
+        for capacity in 0..=MOST_SLOTS + 1 {
+            for batch in [
+                0,
+                1,
+                2,
+                64,
+                capacity / 2,
+                capacity.saturating_sub(1),
+                capacity,
+                capacity + 1,
+            ] {
+                let proved = Pool::<()>::proved_words(capacity, batch);
+                assert_eq!(Pool::<()>::words(capacity, batch), proved);
+            }
+        }
+        for batch in 0..=MOST_SLOTS {
+            let proved = Pool::<()>::proved_words(MOST_SLOTS, batch);
+            assert_eq!(Pool::<()>::words(MOST_SLOTS, batch), proved);
+        }
+    }
+
+    #[test]
+    fn a_ticket_with_another_name_is_refused_and_changes_nothing() {
+        const WORDS: usize = Pool::<()>::words(70, 3).unwrap();
+        let mut memory = [0; WORDS];
+        let mut pool =
+            Pool::<()>::start_named(&mut memory, 70, 3, Generations::ALL, u64::MAX).unwrap();
+        let slot = pool.take().unwrap();
+        let ticket = pool.ticket(&slot);
+        assert_eq!(ticket.to_words(), [u64::MAX, slot.handle().to_raw()]);
+        for name in [0, 1, 1 << 63, u64::MAX - 1] {
+            let other = Ticket::from_words([name, slot.handle().to_raw()]);
+            assert_eq!(pool.resolve_ticket(other), Err(Stale));
+            assert_eq!(pool.release_ticket(other), Err(Stale));
+            assert_eq!(pool.close_ticket(other), Err(Stale));
+            assert_eq!(pool.resolve_ticket(ticket), Ok(0));
+        }
+        pool.close_ticket(ticket).unwrap();
+        let other = Ticket::from_words([1, slot.handle().to_raw()]);
+        assert_eq!(pool.reuse_ticket(other), Err(Stale));
+        assert_eq!(pool.take().unwrap().index(), 1);
+        pool.reuse_ticket(ticket).unwrap();
+        assert_eq!(pool.reuse_ticket(ticket), Err(Stale));
+        let again = pool.take().unwrap();
+        assert_eq!(again.index(), 0);
+        assert_eq!(pool.resolve_ticket(ticket), Err(Stale));
+        // Nothing that a pool does changes its name.
+        pool.take_many(3, |_| ()).unwrap();
+        pool.release(again).unwrap();
+        pool.release_all();
+        assert_eq!(pool.name(), u64::MAX);
+    }
+
+    #[test]
     fn only_possible_pools_start() {
         assert_eq!(Pool::<()>::words(0, 1), None);
         assert_eq!(Pool::<()>::words(1, 0), None);
         assert_eq!(Pool::<()>::words(4, 5), None);
         assert_eq!(Pool::<()>::words(65_537, 1), None);
         assert_eq!(Pool::<()>::words(u32::MAX, u32::MAX), None);
-        assert_eq!(Pool::<()>::words(1, 1), Some(24));
+        assert_eq!(Pool::<()>::words(1, 1), Some(25));
         assert_eq!(
             Pool::<()>::words(65_536, 65_536),
-            Some(21 + 65_536 + 1024 + 65_536)
+            Some(22 + 65_536 + 1024 + 65_536)
         );
         let mut short = [0; 23];
         assert_eq!(
             Pool::<()>::start(&mut short, 1, 1).err(),
-            Some(StartError::Memory(24))
+            Some(StartError::Memory(25))
         );
         assert_eq!(
             Pool::<()>::start(&mut short, 0, 1).err(),
@@ -698,7 +920,7 @@ mod tests {
         let mut memory = [0; 30];
         let mut pool = Pool::<()>::start(&mut memory, 2, 1).unwrap();
         // Slot 0 as it is before its last life: free, at generation 2^48 - 1.
-        pool.memory[21] = 2 * ((1 << 48) - 1);
+        pool.memory[22] = 2 * ((1 << 48) - 1);
         let last = pool.take().unwrap();
         assert_eq!(last.handle().to_raw(), u64::MAX << 16);
         let handle = last.handle();
@@ -802,7 +1024,7 @@ mod tests {
         let mut memory = [0; 30];
         let mut pool = Pool::<()>::start(&mut memory, 2, 1).unwrap();
         // Slot 0 is about to live its last life.
-        pool.memory[21] = 2 * ((1 << 48) - 1);
+        pool.memory[22] = 2 * ((1 << 48) - 1);
         let last = pool.take().unwrap();
         pool.release_all();
         assert_eq!(pool.release(last), Err(Stale));

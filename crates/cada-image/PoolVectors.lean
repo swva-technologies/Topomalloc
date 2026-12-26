@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
-import Cada.Spec.Pool
+import Cada.Spec.PoolTicket
 
 /-!
 Runs the pool's specification on pseudo-random requests and prints what it
@@ -7,20 +7,23 @@ answers, for `cada-image` to compare with the compiled core. The proof already
 says that they agree; the replay checks what the proof has to trust, which is
 Lean's compiler, the C compiler and the two memory primitives.
 
-The output is decimal numbers. A run is `capacity batch first last count`, where `first`
+The output is decimal numbers. A run is `capacity batch first last name count`, where `first`
 and `last` are the range of generations, and then `count` calls. A call is `0 0` for take, `1 n` for take many, `2 handle` for resolve or
 `3 handle` for release, `4 0` for release all, `5 n` for a run, `6 n` for giving back `n`
 slots, `7 handle` for close, `8 handle` for reuse or `9 i` for the next slot in use from `i`
 on, then its answer: a status
 (0 done, 1 exhausted or none, 2 stale, 3 no such run, 4 found a closed slot)
 and, when that is 0 or 4, a handle, or a count and as many handles, or an index, or
-nothing. After `6 n` come 0, how many slots came back and the `n` handles.
+nothing. After `6 n` come 0, how many slots came back and the `n` handles. A call `10`, `11`,
+`12` or `13` is `2`, `3`, `7` or `8` with a ticket: it is the same, and then comes the name.
 -/
 
 open Cada.Pool
 
 /-- What the generator keeps between calls. -/
 structure Gen where
+  /-- Its name. -/
+  name : Nat
   /-- The pool. -/
   pool : State
   /-- Its random state. -/
@@ -52,6 +55,22 @@ def pick (g : Gen) : Handle × Gen :=
   | 8 => (g.closed.getD c ⟨0, 0⟩, g)
   | _ => (g.held.getD i ⟨0, 0⟩, g)
 
+/-- Asks for `a` with a handle, or with a ticket that often has the wrong name. What to print
+is the first text, the answer and the second text. -/
+def ask (g : Gen) (a : Access) (h : Handle) : String × String × State × Reply × Gen :=
+  let (how, g) := draw g 4
+  let (other, g) := draw g 3
+  let (plain, ticket) := match a with
+    | .resolve => (2, 10) | .release => (3, 11) | .close => (7, 12) | .reuse => (8, 13)
+  if how < 2 then
+    let (s, r) := exec g.pool (a.request h)
+    (s!"{plain} {h.encode}", "", s, r, g)
+  else
+    let far := (g.name + [1, 1 <<< 32, g.name].getD other 0) % 2 ^ 64
+    let name := if how = 2 then g.name else far
+    let (s, r) := (Named.mk g.name g.pool).exec (.present a ⟨name, h⟩)
+    (s!"{ticket} {h.encode}", s!" {name}", s.pool, r, g)
+
 /-- Gives back slots by `n` handles, which may repeat, and may be more than a batch. -/
 def giveMany (g : Gen) (n : Nat) : String × Gen := Id.run do
   let mut g := g
@@ -71,18 +90,18 @@ def twoSteps (g : Gen) : String × Gen :=
   let (which, g) := draw g 8
   if which < 4 then
     let (h, g) := pick g
-    match exec g.pool (.close h) with
-    | (s, .done) => (s!"7 {h.encode} 0",
+    match ask g .close h with
+    | (a, b, s, .done, g) => (s!"{a} 0{b}",
         { g with pool := s, held := g.held.erase h, closed := g.closed.push h })
-    | (s, _) => (s!"7 {h.encode} 2", { g with pool := s })
+    | (a, b, s, _, g) => (s!"{a} 2{b}", { g with pool := s })
   else if which < 6 then
     let (other, g) := draw g 4
     let (i, g) := draw g (max 1 g.closed.size)
     let (h, g) := if other = 0 then pick g else (g.closed.getD i ⟨0, 0⟩, g)
-    match exec g.pool (.reuse h) with
-    | (s, .done) => (s!"8 {h.encode} 0",
+    match ask g .reuse h with
+    | (a, b, s, .done, g) => (s!"{a} 0{b}",
         { g with pool := s, closed := g.closed.erase h, gone := g.gone.push h })
-    | (s, _) => (s!"8 {h.encode} 2", { g with pool := s })
+    | (a, b, s, _, g) => (s!"{a} 2{b}", { g with pool := s })
   else
     let (long, g) := draw g 4
     let (i, g) := draw g (if long = 0 then g.pool.capacity + 2 else 3)
@@ -131,20 +150,22 @@ def call (g : Gen) (eager batch : Nat) : String × Gen :=
     else
     let (h, g) := pick g
     if k = 7 then
-      match exec g.pool (.resolve h) with
-      | (s, .slot i) => (s!"2 {h.encode} 0 {i}", { g with pool := s })
-      | (s, _) => (s!"2 {h.encode} 2", { g with pool := s })
+      match ask g .resolve h with
+      | (a, b, s, .slot i, g) => (s!"{a} 0 {i}{b}", { g with pool := s })
+      | (a, b, s, _, g) => (s!"{a} 2{b}", { g with pool := s })
     else
-      match exec g.pool (.releaseHandle h) with
-      | (s, .done) => (s!"3 {h.encode} 0",
+      match ask g .release h with
+      | (a, b, s, .done, g) => (s!"{a} 0{b}",
           { g with pool := s, held := g.held.erase h, gone := g.gone.push h })
-      | (s, _) => (s!"3 {h.encode} 2", { g with pool := s })
+      | (a, b, s, _, g) => (s!"{a} 2{b}", { g with pool := s })
 
 /-- One run. The first half mostly takes and the second mostly gives back. -/
 def printRun (capacity batch count first last : Nat) (seed : UInt64) : IO Unit := do
   let .ok pool := start (.tagged last) capacity first | throw (IO.userError "no such pool")
-  IO.println s!"{capacity} {batch} {first} {last} {count}"
-  let mut g : Gen := { pool, seed }
+  -- Names of all sizes, 0 among them.
+  let name := (seed - 1).toNat * 1234567890123456789 % 2 ^ 64
+  IO.println s!"{capacity} {batch} {first} {last} {name} {count}"
+  let mut g : Gen := { name, pool, seed }
   for i in [0:count] do
     let (line, g') := call g (if i < count / 2 then 6 else 3) batch
     IO.println line

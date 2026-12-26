@@ -21,7 +21,7 @@ def endFrom (p : Pool) (c i : UInt64) (hc : c.toNat = cap p.mem) : Pool :=
   if h : i < c then
     have hi : i.toNat < cap p.mem := by rw [← hc]; exact h
     have ha := p.wf.slot_addr hi
-    if h1 : p.mem.get (21 + i) (by omega) &&& 1 ≠ 0 then
+    if h1 : p.mem.get (22 + i) (by omega) &&& 1 ≠ 0 then
       have r := giveBack_spec p.wf i hi (by
         have := (toNat_odd _).mp h1; rwa [Mem.get_eq, ha.1] at this)
       endFrom ⟨giveBack p.mem p.wf i hi, r.wf⟩ c (i + 1) (by
@@ -37,11 +37,11 @@ decreasing_by
 /-- What `endFrom` leaves behind. -/
 structure Ended (m m' : Mem) (i : Nat) : Prop where
   /-- Each held slot's word moved on, and no other slot changed. -/
-  slots : ∀ j < cap m, m'.read (21 + j) =
-    if i ≤ j ∧ (m.read (21 + j)).toNat % 2 = 1 then nextWord (m.read (21 + j)) (m.read 3)
-      else m.read (21 + j)
+  slots : ∀ j < cap m, m'.read (22 + j) =
+    if i ≤ j ∧ (m.read (22 + j)).toNat % 2 = 1 then nextWord (m.read (22 + j)) (m.read 3)
+      else m.read (22 + j)
   /-- Nothing else outside the bitmap changed. -/
-  frame : ∀ x, (x < 4 ∨ batchAt m ≤ x) → m'.read x = m.read x
+  frame : ∀ x, (x < 5 ∨ batchAt m ≤ x) → m'.read x = m.read x
 
 theorem endFrom_spec (p : Pool) (c i : UInt64) (hc : c.toNat = cap p.mem) :
     Ended p.mem (endFrom p c i hc).mem i.toNat := by
@@ -49,7 +49,7 @@ theorem endFrom_spec (p : Pool) (c i : UInt64) (hc : c.toNat = cap p.mem) :
   | case1 p i hc h hi ha h1 r ih =>
     have e1 : (i + 1).toNat = i.toNat + 1 := by
       have := c.toNat_lt; rw [UInt64.toNat_add]; simp; omega
-    have odd : (p.mem.read (21 + i.toNat)).toNat % 2 = 1 := by
+    have odd : (p.mem.read (22 + i.toNat)).toNat % 2 = 1 := by
       have := (toNat_odd _).mp h1; rwa [Mem.get_eq, ha.1] at this
     have ec : cap (giveBack p.mem p.wf i hi) = cap p.mem := by
       unfold cap; rw [r.frame 2 (.inl (by omega))]
@@ -62,7 +62,7 @@ theorem endFrom_spec (p : Pool) (c i : UInt64) (hc : c.toNat = cap p.mem) :
       · subst e
         rw [ite_eq_left rfl, ite_eq_right (by omega), ite_eq_left ⟨Nat.le_refl _, odd⟩]
       · rw [ite_eq_right e]
-        by_cases o : (p.mem.read (21 + j)).toNat % 2 = 1
+        by_cases o : (p.mem.read (22 + j)).toNat % 2 = 1
         · by_cases l : i.toNat ≤ j
           · rw [ite_eq_left ⟨by omega, o⟩, ite_eq_left ⟨l, o⟩]
           · rw [ite_eq_right (by omega), ite_eq_right (by omega)]
@@ -71,7 +71,7 @@ theorem endFrom_spec (p : Pool) (c i : UInt64) (hc : c.toNat = cap p.mem) :
   | case2 p i hc h hi ha h1 ih =>
     have e1 : (i + 1).toNat = i.toNat + 1 := by
       have := c.toNat_lt; rw [UInt64.toNat_add]; simp; omega
-    have even : ¬ (p.mem.read (21 + i.toNat)).toNat % 2 = 1 := by
+    have even : ¬ (p.mem.read (22 + i.toNat)).toNat % 2 = 1 := by
       intro o; apply h1; rw [toNat_odd, Mem.get_eq, ha.1]; exact o
     rw [endFrom, dite_eq_left h, dite_eq_right h1]
     refine ⟨fun j hj => ?_, ih.frame⟩
@@ -79,7 +79,7 @@ theorem endFrom_spec (p : Pool) (c i : UInt64) (hc : c.toNat = cap p.mem) :
     by_cases e : j = i.toNat
     · subst e; rw [ite_eq_right (by omega), ite_eq_right (by omega)]
     · by_cases l : i.toNat ≤ j
-      · by_cases o : (p.mem.read (21 + j)).toNat % 2 = 1
+      · by_cases o : (p.mem.read (22 + j)).toNat % 2 = 1
         · rw [ite_eq_left ⟨by omega, o⟩, ite_eq_left ⟨l, o⟩]
         · rw [ite_eq_right (by omega), ite_eq_right (by omega)]
       · rw [ite_eq_right (by omega), ite_eq_right (by omega)]

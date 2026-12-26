@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Replays the specification's vectors. `PoolVectors.lean` states their format.
 
-use cada_pool::{Exhausted, Generations, Handle, Pool, RunError, Slot, Used};
+use cada_pool::{Exhausted, Generations, Handle, Pool, RunError, Slot, Stale, Ticket, Used};
 
 use super::direct::Direct;
 use crate::vectors::{Failure, Vectors};
@@ -43,6 +43,9 @@ pub(crate) trait Subject {
     fn close(&mut self, handle: u64) -> Option<()>;
     /// Lets the slot that was closed under this handle be handed out again.
     fn reuse(&mut self, handle: u64) -> Option<()>;
+    /// Does with a ticket, a name and a handle, what the call with this number does with the
+    /// handle, and says which slot it names if that is the question. An error is a refusal.
+    fn present(&mut self, call: u64, name: u64, handle: u64) -> Result<Option<u64>, ()>;
     /// The first slot from this one on that is held or closed: whether it is closed, and
     /// its handle.
     fn next_used(&mut self, from: u32) -> Option<(bool, u64)>;
@@ -101,6 +104,17 @@ impl Subject for Pool<'_, Replayed> {
         self.reuse_handle(Handle::from_raw(handle)).ok()
     }
 
+    fn present(&mut self, call: u64, name: u64, handle: u64) -> Result<Option<u64>, ()> {
+        let ticket = Ticket::from_words([name, handle]);
+        match call {
+            2 => self.resolve_ticket(ticket).map(|i| Some(u64::from(i))),
+            3 => self.release_ticket(ticket).map(|()| None),
+            7 => self.close_ticket(ticket).map(|()| None),
+            _ => self.reuse_ticket(ticket).map(|()| None),
+        }
+        .map_err(|Stale| ())
+    }
+
     fn next_used(&mut self, from: u32) -> Option<(bool, u64)> {
         Pool::next_used(self, from)
             .map(|used| (matches!(used, Used::Closed(_)), used.handle().to_raw()))
@@ -154,6 +168,16 @@ impl Subject for Direct<'_> {
         Direct::reuse(self, handle)
     }
 
+    fn present(&mut self, call: u64, name: u64, handle: u64) -> Result<Option<u64>, ()> {
+        match call {
+            2 => self.resolve_ticket(name, handle).map(|i| Some(i as u64)),
+            3 => self.release_ticket(name, handle).map(|()| None),
+            7 => self.close_ticket(name, handle).map(|()| None),
+            _ => self.reuse_ticket(name, handle).map(|()| None),
+        }
+        .ok_or(())
+    }
+
     fn next_used(&mut self, from: u32) -> Option<(bool, u64)> {
         Direct::next_used(self, from as usize)
     }
@@ -167,12 +191,13 @@ impl Subject for Direct<'_> {
 pub(crate) trait Maker {
     /// The pool it makes.
     type Pool<'a>: Subject;
-    /// Starts one in `memory` with this first and last generation.
+    /// Starts one in `memory` with this first and last generation and this name.
     fn start(
         memory: &mut [u64],
         capacity: u32,
         batch: u32,
         generations: (u64, u64),
+        name: u64,
     ) -> Option<Self::Pool<'_>>;
 }
 
@@ -187,12 +212,14 @@ impl Maker for Linked {
         capacity: u32,
         batch: u32,
         generations: (u64, u64),
+        name: u64,
     ) -> Option<Self::Pool<'_>> {
-        Pool::start_in(
+        Pool::start_named(
             memory,
             capacity,
             batch,
             Generations::new(generations.0, generations.1)?,
+            name,
         )
         .ok()
     }
@@ -209,12 +236,14 @@ impl Maker for Written {
         capacity: u32,
         batch: u32,
         generations: (u64, u64),
+        name: u64,
     ) -> Option<Self::Pool<'_>> {
         Some(Direct::start(
             memory,
             capacity as usize,
             batch as usize,
             generations,
+            name,
         ))
     }
 }
@@ -227,10 +256,11 @@ pub(crate) fn replay<M: Maker>(memory: &mut [u64]) -> Result<usize, Failure> {
         let capacity = u32::try_from(capacity).map_err(|_| vectors.malformed())?;
         let batch = vectors.small()?;
         let generations = (vectors.next()?, vectors.next()?);
+        let name = vectors.next()?;
         let count = vectors.next()?;
         // What the memory held before must not matter.
         memory.fill(0x5555_5555_5555_5555);
-        let mut pool = M::start(memory, capacity, batch, generations)
+        let mut pool = M::start(memory, capacity, batch, generations, name)
             .ok_or(Failure::Differs(vectors.agreed))?;
         for _ in 0..count {
             let agrees = agrees(&mut pool, &mut vectors)?;
@@ -301,6 +331,18 @@ fn agrees(pool: &mut impl Subject, vectors: &mut Vectors) -> Result<bool, Failur
         }
         7 => pool.close(argument).is_some() == done,
         8 => pool.reuse(argument).is_some() == done,
+        10..=13 => {
+            let expected = if done && call == 10 {
+                Some(vectors.next()?)
+            } else {
+                None
+            };
+            let call = [2, 3, 7, 8]
+                .get(call as usize - 10)
+                .ok_or_else(|| vectors.malformed())?;
+            let answer = pool.present(*call, vectors.next()?, argument);
+            answer == if done { Ok(expected) } else { Err(()) }
+        }
         9 => {
             let from = u32::try_from(argument).map_err(|_| vectors.malformed())?;
             let expected = match status {
@@ -364,6 +406,16 @@ mod tests {
             done.or((CALL == 9).then_some(()))
         }
 
+        fn present(&mut self, call: u64, name: u64, handle: u64) -> Result<Option<u64>, ()> {
+            // A pool that does not look at the name.
+            let ticket = if u64::from(CALL) == 20 + call {
+                self.0.name()
+            } else {
+                name
+            };
+            Subject::present(&mut self.0, call, ticket, handle)
+        }
+
         fn next_used(&mut self, from: u32) -> Option<(bool, u64)> {
             let used = Subject::next_used(&mut self.0, from);
             used.map(|(closed, handle)| (closed && CALL != 10, handle))
@@ -386,6 +438,7 @@ mod tests {
             capacity: u32,
             batch: u32,
             generations: (u64, u64),
+            name: u64,
         ) -> Option<Self::Pool<'_>> {
             // The pools whose range is ignored, but for its first, never retire a slot.
             let last = if CALL == 5 {
@@ -393,7 +446,7 @@ mod tests {
             } else {
                 generations.1
             };
-            Linked::start(memory, capacity, batch, (generations.0, last)).map(Wrong)
+            Linked::start(memory, capacity, batch, (generations.0, last), name).map(Wrong)
         }
     }
 
@@ -413,6 +466,10 @@ mod tests {
             replay::<WrongMaker<8>>(memory),
             replay::<WrongMaker<9>>(memory),
             replay::<WrongMaker<10>>(memory),
+            replay::<WrongMaker<22>>(memory),
+            replay::<WrongMaker<23>>(memory),
+            replay::<WrongMaker<27>>(memory),
+            replay::<WrongMaker<28>>(memory),
         ]
         .into_iter()
         .enumerate()

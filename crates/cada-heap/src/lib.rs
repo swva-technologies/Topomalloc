@@ -18,7 +18,7 @@
 //! use cada_heap::{Class, Config, Heap};
 //! use cada_tree::Extent;
 //!
-//! let config = Config {
+//! const CONFIG: Config<'_> = Config {
 //!     roots: &[Extent { offset: 0, order: 20 }], // one region of 1 MiB
 //!     page_order: 12,
 //!     align_order: 20, // it is mapped at a multiple of 1 MiB
@@ -26,8 +26,9 @@
 //! // Every slab is 4 KiB, and 100 objects of 64 bytes can always be had.
 //! let class = |size| Class { slab_order: 12, budget: if size == 64 { 100 } else { 0 } };
 //!
-//! let mut memory = vec![0; config.words().unwrap()];
-//! let mut heap = Heap::start(&mut memory, &config, class).unwrap();
+//! const WORDS: usize = CONFIG.words().unwrap(); // sizes are constants
+//! let mut memory = vec![0; WORDS];
+//! let mut heap = Heap::start(&mut memory, &CONFIG, class).unwrap();
 //! let object = heap.alloc(61, 8).unwrap();
 //! assert_eq!((object.offset % 8, object.size), (0, 64));
 //! assert_eq!(heap.usable_size(object.offset), Some(64));
@@ -80,18 +81,35 @@ pub struct Config<'a> {
 impl Config<'_> {
     /// How many words of memory the heap needs. `None` if the region is over the
     /// limits; see [`StartError::Config`].
+    ///
+    /// This is a constant, so that it can be the length of an array. The core works out for
+    /// itself whether the memory is enough, and does not rely on this.
     #[must_use]
-    pub fn words(&self) -> Option<usize> {
-        let slots = 1_usize.checked_shl(self.page_order.checked_sub(9)?)?;
-        let tree = self.tree_words()?;
+    pub const fn words(&self) -> Option<usize> {
+        let Some(tree) = self.tree_words() else {
+            return None;
+        };
+        if self.page_order < 9 {
+            return None;
+        }
+        // A page has a bit for each of the 8-byte slots it can hold.
+        let Some(slots) = 1_usize.checked_shl(self.page_order - 9) else {
+            return None;
+        };
+        let Some(page) = slots.checked_add(RECORD) else {
+            return None;
+        };
         // Page numbers go up to half the words of the tree.
-        (tree / 2)
-            .checked_mul(slots.checked_add(RECORD)?)?
-            .checked_add(HEAD)?
-            .checked_add(tree)
+        let Some(pages) = (tree / 2).checked_mul(page) else {
+            return None;
+        };
+        let Some(rest) = pages.checked_add(HEAD) else {
+            return None;
+        };
+        rest.checked_add(tree)
     }
 
-    fn tree_words(&self) -> Option<usize> {
+    const fn tree_words(&self) -> Option<usize> {
         BlockTree::<()>::words(self.page_order, self.roots)
     }
 }

@@ -90,6 +90,13 @@ example (hs : s.Invariant) {k : Nat} {step : Step} (h : plan s k = .ok step) :
         ∀ b : Block, b.order = k → s.Available b → r.offset ≤ b.offset
     | .release _ => False := plan_lowest hs h
 
+-- A step that `take` planned and the kernel accepted does not change what `take` will find.
+example (hs : s.Invariant) {k : Nat} {step : Step} (hp : plan s k = .ok step)
+    (hc : commit s step = .ok s') :
+    match step with
+    | .take b => take s k = .ok (b, s')
+    | _ => take s' k = take s k := take_after hs hp hc
+
 -- With no call that can fail, what `take` hands out was available.
 example (hs : s.Invariant) {k : Nat} {b : Block} (h : take s k = .ok (b, s')) :
     s.minOrder ≤ k ∧ b.order = k ∧ s.Available b ∧ s'.Invariant ∧
@@ -156,6 +163,10 @@ example {κ : Type} (call : κ → Step → κ × Bool) (x : κ) (hs : s.Invaria
         ∃ step, r.result = .error (.failed step) ∧ r.state.live = s.live ∧
           fits r.state (d :: rest) = .ok ()) := fits_drive call x hs hd h
 
+-- So `fits` says yes exactly when taking them all, largest first, succeeds.
+example (hs : s.Invariant) {ds : List Demand} (h : ds.Pairwise fun a b => b.order ≤ a.order) :
+    (∃ x, takeAll s ds = .ok x) ↔ fits s ds = .ok () := takeAll_iff_fits hs h
+
 -- The answer depends only on the roots and the live blocks, and not on the order of
 -- the list.
 example (hs : s.Invariant) (hs' : s'.Invariant) (hc : s'.config = s.config)
@@ -186,6 +197,10 @@ example (hs : s.Invariant) {b : Block} (hb : b ∈ s.blocks) :
   blocks_geometry hs hb
 example {b : Block} (h : b ∈ s.live ∨ b ∈ s.free) : b ∈ s.blocks := leaf_mem_blocks h
 example (s : State) : s.blocks.length = 2 * s.nodes + s.roots.length := blocks_length s
+
+-- At start no block is divided, and there is one for each root.
+example {c : Config} (h : start c = .ok s) :
+    s.nodes = 0 ∧ s.roots.length = c.roots.length := started_blocks h
 
 -- A split adds exactly the two halves, a merge removes them, and nothing else changes
 -- which blocks there are.
@@ -291,6 +306,11 @@ example : (mostDividedAll p).toNat =
 -- Every step has a number, and no other number is accepted as another step.
 example (b : Block) : stepOf 0 b = .take b ∧ stepOf 1 b = .split b ∧
     stepOf 2 b = .merge b ∧ stepOf 3 b = .release b := by simp [stepOf]
+
+-- Every step that the specification accepts is one that the compiled `commit` can be given.
+example {s t : BlockTree.State} (hs : s.Invariant) {step : BlockTree.Step}
+    (h : BlockTree.commit s step = .ok t) :
+    ∃ c : Call, (BlockTree.exec s c.request).1 = t := commit_is_call hs h
 
 -- Any sequence of plans and commits leaves the state the specification's would.
 example (cs : List Call) : (cs.foldl Call.run p).state =
@@ -463,6 +483,64 @@ example {n : Nat} (h : start (.tagged (2 ^ 48 - 1)) n = .ok s) (reqs : List Requ
   no_retirement_before h reqs hr
 example (hs : s.Invariant) (hk : s.kind = .plain) : s.retiredCount = 0 := plain_never_retires hs hk
 
+-- What each call does to the number of held and of closed slots follows from its answer.
+-- Whatever is not in this list changes nothing.
+example (req : Request) :
+    match req, (exec s req).2 with
+    | .take, .taken hs | .takeMany _, .taken hs | .takeRun _, .taken hs =>
+      (exec s req).1.liveCount = s.liveCount + hs.length ∧
+        (exec s req).1.closedCount = s.closedCount
+    | .release _, .done | .releaseHandle _, .done =>
+      (exec s req).1.liveCount + 1 = s.liveCount ∧ (exec s req).1.closedCount = s.closedCount
+    | .releaseMany _, .released n =>
+      (exec s req).1.liveCount + n = s.liveCount ∧ (exec s req).1.closedCount = s.closedCount
+    | .close _, .done =>
+      (exec s req).1.liveCount + 1 = s.liveCount ∧ (exec s req).1.closedCount = s.closedCount + 1
+    | .reuse _, .done =>
+      (exec s req).1.liveCount = s.liveCount ∧ (exec s req).1.closedCount + 1 = s.closedCount
+    | .releaseAll, .done =>
+      (exec s req).1.liveCount = 0 ∧ (exec s req).1.closedCount = s.closedCount
+    | _, _ => (exec s req).1 = s := exec_counts s req
+
+-- With fewer releases than a slot has generations, a slot is free, held or closed. So `take`
+-- succeeds as long as held and closed slots do not fill the pool.
+example {kind : Kind} {n f : Nat} (h : start kind n f = .ok s) (reqs : List Request)
+    (hr : releases s reqs < kind.last + 1 - f) :
+    (run s reqs).freeCount + (run s reqs).liveCount + (run s reqs).closedCount = n :=
+  freeCount_before h reqs hr
+example {kind : Kind} {n f : Nat} (h : start kind n f = .ok s) (reqs : List Request)
+    (hr : releases s reqs < kind.last + 1 - f)
+    (hn : (run s reqs).liveCount + (run s reqs).closedCount < n) :
+    ∃ x, take (run s reqs) = .ok x := take_succeeds h reqs hr hn
+
+-- A pool can have a name, and a ticket is a handle under a name. A ticket with another name is
+-- refused whatever was done before and whatever is asked with it, and nothing changes. So of
+-- two pools with different names at least one refuses any given ticket.
+example (s : Named) (reqs : List NamedRequest) (a : Access) {t : Ticket} (h : t.name ≠ s.name) :
+    (s.run reqs).exec (.present a t) = (s.run reqs, .refused .stale) :=
+  Named.other_name_refused s reqs a h
+example (s s' : Named) (hn : s.name ≠ s'.name) (reqs reqs' : List NamedRequest) (a a' : Access)
+    (t : Ticket) :
+    (s.run reqs).exec (.present a t) = (s.run reqs, .refused .stale) ∨
+      (s'.run reqs').exec (.present a' t) = (s'.run reqs', .refused .stale) :=
+  Named.accepted_by_one s s' hn reqs reqs' a a' t
+
+-- A ticket is accepted exactly when it has the pool's name and its handle's slot is held under
+-- that handle. One that was given back is refused for ever.
+example (s : Named) (t : Ticket) (i : Nat) :
+    (s.exec (.present .resolve t)).2 = .slot i ↔
+      t.name = s.name ∧ (∃ l, s.pool.kind = .tagged l) ∧ s.pool.Holds t.handle ∧
+        i = t.handle.index := Named.resolves_iff s t i
+example {s : Named} {t : Ticket} {l : Nat} (hk : s.pool.kind = .tagged l) (hn : t.name = s.name)
+    (hh : s.pool.Holds t.handle) (reqs : List NamedRequest) :
+    ((((s.exec (.present .release t)).1).run reqs).exec (.present .resolve t)).2 =
+      .refused .stale := Named.released_refused hk hn hh reqs
+
+-- In all else a pool with a name is the same pool without one, so what is said above holds.
+example (s : Named) (reqs : List NamedRequest) :
+    (s.run reqs).pool = Pool.run s.pool (reqs.filterMap (NamedRequest.reaching s.name)) :=
+  Named.run_pool reqs s
+
 -- A handle is one 64-bit word.
 example {h : Handle} (hi : h.index < 2 ^ 16) (hg : h.generation < 2 ^ 48) :
     h.encode < 2 ^ 64 ∧ Handle.decode h.encode = h := ⟨encode_lt ⟨hi, hg⟩, decode_encode ⟨hi, hg⟩⟩
@@ -488,10 +566,11 @@ example (c b : UInt64) :
     poolWords c b ≠ 0 ↔ (0 < c.toNat ∧ c.toNat ≤ 2 ^ 16) ∧ 0 < b.toNat ∧ b.toNat ≤ c.toNat :=
   poolWords_valid c b
 example (c b : UInt64) (h : poolWords c b ≠ 0) :
-    (poolWords c b).toNat = 21 + c.toNat + (c.toNat + 63) / 64 + b.toNat := toNat_poolWords h
-example (c b f l : UInt64) (s : Storage c b f l) :
-    Pool.start (.tagged l.toNat) c.toNat f.toNat = .ok (start c b f l s).state ∧
-      (start c b f l s).limit = b.toNat := start_eq c b f l s
+    (poolWords c b).toNat = 22 + c.toNat + (c.toNat + 63) / 64 + b.toNat := toNat_poolWords h
+example (c b f l n : UInt64) (s : Storage c b f l) :
+    Pool.start (.tagged l.toNat) c.toNat f.toNat = .ok (start c b f l n s).state ∧
+      (start c b f l n s).limit = b.toNat ∧ (start c b f l n s).name = n.toNat :=
+  start_eq c b f l n s
 
 -- Each compiled call changes the state as the specification does, and answers
 -- what it answers, on every argument.
@@ -558,10 +637,46 @@ example {h : UInt64} {s : Pool.State} (e : Pool.take p.state = .ok (.decode h.to
   releaseAll_handle_stale p e before after
 
 -- And a pool refuses for ever each handle with a generation outside its range.
-example (c b f l : UInt64) (s : Storage c b f l) {h : UInt64}
+example (c b f l n : UInt64) (s : Storage c b f l) {h : UInt64}
     (hh : h.toNat / 65536 < f.toNat ∨ l.toNat < h.toNat / 65536) (cs : List Call) :
-    (resolve (cs.foldl Call.run (start c b f l s)) h).resolveReply = .refused .stale :=
-  out_of_range_stale c b f l s hh cs
+    (resolve (cs.foldl Call.run (start c b f l n s)) h).resolveReply = .refused .stale :=
+  out_of_range_stale c b f l n s hh cs
+
+-- A pool also has a name, a word fixed at start. A call that takes a ticket, which is a name
+-- and a handle, does what the specification says, and so does any sequence of calls with
+-- tickets and without.
+example (c : NamedCall) :
+    p.named.exec (c.request p.limit) = ((c.run p).named, c.reply (c.run p)) := named_call_eq p c
+example (cs : List NamedCall) :
+    (cs.foldl NamedCall.run p).named = p.named.run (cs.map (NamedCall.request p.limit)) :=
+  named_run_eq cs p
+example : p.named = ⟨p.name, p.state⟩ := rfl
+
+-- A ticket with a name that is not the pool's is refused for ever, whatever is asked with it,
+-- and no slot changes.
+example (c b f l n : UInt64) (s : Storage c b f l) (cs : List NamedCall) (a : Pool.Access)
+    {name : UInt64} (hn : name ≠ n) (h : UInt64) :
+    let q := cs.foldl NamedCall.run (start c b f l n s)
+    let r := (NamedCall.present a name h).run q
+    (NamedCall.present a name h).reply r = .refused .stale ∧ r.state = q.state :=
+  other_name_stale c b f l n s cs a hn h
+
+-- Each call changes the number of held and of closed slots by what it answers.
+example (c : NamedCall) :
+    match (c.request p.limit).reaching p.name with
+    | some req => Pool.Counted p.state (c.run p).state req (c.reply (c.run p))
+    | none => (c.run p).state = p.state := call_counts p c
+
+-- A pool with more slots than are ever held or closed at once never refuses a `take`, as
+-- long as there were fewer releases than a slot has generations.
+example (c b f l n : UInt64) (s : Storage c b f l) (cs : List NamedCall)
+    (hr : Pool.releases (start c b f l n s).state
+      ((cs.map (NamedCall.request b.toNat)).filterMap (Pool.NamedRequest.reaching n.toNat)) <
+      l.toNat + 1 - f.toNat)
+    (hn : (cs.foldl NamedCall.run (start c b f l n s)).state.liveCount +
+      (cs.foldl NamedCall.run (start c b f l n s)).state.closedCount < c.toNat) :
+    ∃ h, (take (cs.foldl NamedCall.run (start c b f l n s))).takeReply = .taken [h] :=
+  take_never_refuses c b f l n s cs hr hn
 
 end PoolCore
 

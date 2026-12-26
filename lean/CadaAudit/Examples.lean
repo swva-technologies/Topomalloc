@@ -133,6 +133,12 @@ def empty : BlockTree.State := ⟨12, [(⟨0, 20⟩, .free)]⟩
         (Pool.takeRun s 3).toOption.map (·.1.map (·.index)) = some [61, 62, 63] &&
         (Pool.takeRun s 65).toOption.isNone && (Pool.takeRun s 0).toOption.isNone
 
+-- A pool named 7 refuses a ticket of a pool named 6 with the same handle.
+#guard
+  let s : Pool.Named := ⟨7, ⟨.tagged 9, [.live 3]⟩⟩
+  s.exec (.present .release ⟨6, 0, 3⟩) = (s, .refused .stale) &&
+    s.exec (.present .release ⟨7, 0, 3⟩) = (⟨7, ⟨.tagged 9, [.free 4]⟩⟩, .done)
+
 -- A pool of generations 5 to 9 knows no handle of one of 0 to 4.
 #guard Pool.start (.tagged 9) 2 5 = .ok ⟨.tagged 9, [.free 5, .free 5]⟩
 #guard Pool.resolve ⟨.tagged 9, [.live 5, .free 5]⟩ ⟨0, 4⟩ = .error .stale
