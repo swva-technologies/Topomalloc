@@ -21,10 +21,10 @@
 //! struct Guests; // names this tree, so no other tree's blocks fit it
 //! # fn kernel_does(_: Step) -> bool { true }
 //!
-//! let roots = [Extent { offset: 0x4000_0000, order: 24 }];
-//! let mut memory = [0; 600];
-//! assert!(BlockTree::<Guests>::words(16, &roots).is_some_and(|n| n <= memory.len()));
-//! let mut tree = BlockTree::<Guests>::start(&mut memory, 16, &roots).unwrap();
+//! const ROOTS: [Extent; 1] = [Extent { offset: 0x4000_0000, order: 24 }];
+//! const WORDS: usize = BlockTree::<Guests>::words(16, &ROOTS).unwrap(); // a constant
+//! let mut memory = [0; WORDS];
+//! let mut tree = BlockTree::<Guests>::start(&mut memory, 16, &ROOTS).unwrap();
 //!
 //! let block = loop {
 //!     let step = tree.plan(20).unwrap();
@@ -210,17 +210,30 @@ impl<'a, T> BlockTree<'a, T> {
     /// How many words of memory a tree over these roots needs, when its smallest
     /// block has order `min_order`. `None` if the roots are over the limits.
     ///
-    /// The core works this out for itself when it starts, and does not rely on it.
+    /// This is a constant, so that it can be the length of an array. The core works the
+    /// number out for itself when it starts, and does not rely on this.
     #[must_use]
-    pub fn words(min_order: u32, roots: &[Extent]) -> Option<usize> {
-        if roots.len() > 65_536 || roots.iter().any(|root| root.order > 63) {
+    pub const fn words(min_order: u32, roots: &[Extent]) -> Option<usize> {
+        if roots.len() > 65_536 {
             return None;
         }
-        let table = roots.len().checked_mul(ROW)?.checked_add(HEADER)?;
-        roots.iter().try_fold(table, |words, root| {
-            let levels = root.order.checked_sub(min_order).filter(|&l| l <= 30)?;
-            words.checked_add(1_usize.checked_shl(levels.checked_add(1)?)?)
-        })
+        let mut words = HEADER + roots.len() * ROW;
+        let mut rest = roots;
+        while let [root, others @ ..] = rest {
+            // At most 30 orders between the smallest block and a root, and so 2^31 words.
+            if root.order > 63 || root.order < min_order || root.order - min_order > 30 {
+                return None;
+            }
+            let Some(levels) = 1_usize.checked_shl(root.order - min_order + 1) else {
+                return None;
+            };
+            let Some(sum) = words.checked_add(levels) else {
+                return None;
+            };
+            words = sum;
+            rest = others;
+        }
+        Some(words)
     }
 
     /// Starts a tree with every root one free block. The roots are in order of
@@ -390,8 +403,13 @@ impl<'a, T> BlockTree<'a, T> {
 
     /// How many words of memory [`place`](Self::place) needs for this many blocks.
     #[must_use]
-    pub fn words_to_place(min_order: u32, roots: &[Extent], blocks: usize) -> Option<usize> {
-        Self::words(min_order, roots)?.checked_add(blocks.checked_mul(DEMAND)?)
+    pub const fn words_to_place(min_order: u32, roots: &[Extent], blocks: usize) -> Option<usize> {
+        let (Some(tree), Some(demands)) =
+            (Self::words(min_order, roots), blocks.checked_mul(DEMAND))
+        else {
+            return None;
+        };
+        tree.checked_add(demands)
     }
 
     /// Starts a tree and takes a block of each of these orders, which may be listed

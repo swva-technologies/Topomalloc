@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Proved allocator cores for Odo
 
-**Status (2026-12-26, v0.14.1):** specifications written and every statement below
+**Status (2026-12-26, v0.15.0):** specifications written and every statement below
 proved. All three cores run: each is proved to match its specification and linked into
-Rust. Odo can pin them. Ten calls and a choice of generations beyond the first brief are
-done too, for what Odo's plan needs. The Linux allocator that this repository used to hold was
+Rust. Odo can pin them. Fourteen calls, a choice of generations and a name for each pool beyond
+the first brief are done too, for what Odo's plan needs. The Linux allocator that this repository used to hold was
 retired in 0.5.0 (decision D9).
 
 ## Purpose
@@ -50,7 +50,7 @@ capabilities and every seLe4n system call. Nothing here depends on seLe4n.
 
 | Path | Holds |
 |------|-------|
-| `lean/Cada/Spec/` | the definitions: `Block`, `BlockTree`, `Pool`, `Heap` |
+| `lean/Cada/Spec/` | the definitions: `Block`, `BlockTree`, `Pool`, `PoolTicket`, `Heap` |
 | `lean/Cada/Theorems/` | the proofs |
 | `lean/Cada/Core/` | the code that runs |
 | `lean/Cada/Refinement/` | proofs that it does what the specification says |
@@ -89,6 +89,9 @@ Names are in the namespaces `Cada.BlockTree`, `Cada.Pool` and
 | A split adds one divided block and a merge removes one; their number has a fixed limit (not in the brief) | `commit_blocks`, `commit_nodes`, `nodes_le` |
 | `splits` is the exact number of splits that taking a list needs, in any order and with no merge (not in the brief) | `splits_drive`, `splits_takeAll`, `splits_perm` |
 | `splits` refuses only when the free blocks are not enough as they are; with no merge left, that is only when `fits` says no (not in the brief) | `splits_isOk`, `splits_of_merged` |
+| A step that `take` planned and the kernel accepted leaves what `take` will find (not in the brief) | `take_after`, `drive_more` |
+| `fits` says yes exactly when taking the list largest first succeeds (not in the brief) | `takeAll_iff_fits` |
+| At start no block is divided (not in the brief) | `started_blocks` |
 
 `drive` takes the kernel as a function `κ → Step → κ × Bool` over any state `κ`.
 `drive_simulates` carries any relation between `κ` and the tree through a whole
@@ -121,6 +124,9 @@ supplies before the first step. A caller that instead sets supplies aside for
 | A slot can be given back in two steps: `close` ends its handle and `reuse` lets it be taken again. In between it is never handed out, whatever is called (not in the brief) | `close_accepts_iff`, `close_exact`, `closed_refuses`, `closed_stays`, `closed_not_taken`, `reuse_accepts_iff`, `reuse_exact`, `reuse_refused` |
 | The two steps together do what one release does (not in the brief) | `close_reuse` |
 | `next_used` finds the first slot from an index on that is held or closed (not in the brief) | `nextUsed_spec` |
+| Each call changes the number of held and of closed slots by what it answers (not in the brief) | `exec_counts` |
+| `take` succeeds as long as held and closed slots do not fill the pool and there were fewer releases than a slot has generations (not in the brief) | `take_succeeds`, `freeCount_before` |
+| A pool can have a name. It refuses every ticket with another name, for ever, and is otherwise the same pool (not in the brief) | `Named.other_name_refused`, `Named.accepted_by_one`, `Named.resolves_iff`, `Named.released_refused`, `Named.run_pool` |
 | A slot retires rather than wrap its generation | `no_retirement_before`, `plain_never_retires` |
 | A handle is 64 bits: 16 of index, 48 of generation | `encode_lt`, `decode_encode` |
 
@@ -139,11 +145,15 @@ proofs are in `lean/Cada/Refinement/Pool.lean`.
 | A handle given back is refused for ever, also when everything is given back at once | `released_handle_stale`, `releaseAll_handle_stale` |
 | So is a handle that was closed, and its slot is not taken before `reuse` is given that handle | `closed_handle_stale` |
 | So is each handle with a generation outside the pool's range | `out_of_range_stale` |
+| The calls that take a ticket do as the specification of a pool with a name says, and so does any sequence with them. No call changes the name | `named_call_eq`, `named_run_eq`, `name_run` |
+| A ticket with a name other than the one given at start is refused for ever, and no slot changes | `other_name_stale` |
+| Each call changes the number of held and of closed slots by what it answers, and `take` never refuses while they do not fill the pool | `call_counts`, `take_never_refuses` |
 | No access leaves the pool's memory | by type: `Mem.get` and `Mem.set` take the proof |
 | The words always hold a well-formed pool | by type: `Pool.wf` |
 
 `run_eq` carries every theorem about the specification's pool to the running one;
-`released_handle_stale` is an example of its use.
+`released_handle_stale` is an example of its use. `named_run_eq` does the same when some calls
+take a ticket.
 
 **C ABI.** Each call takes the pool's memory and returns the same pointer. Its status
 is in word 0 (0 done, 1 exhausted or none, 2 stale, 3 no such run, 4 found a closed slot) and its answer in word 1.
@@ -151,7 +161,7 @@ is in word 0 (0 done, 1 exhausted or none, 2 stale, 3 no such run, 4 found a clo
 | Function | Answer |
 |----------|--------|
 | `cada_pool_words(capacity, batch)` | returns the words of memory needed, or 0 if there is no such pool |
-| `cada_pool_start(capacity, batch, first, last, memory)` | `first` and `last` are the range of generations: `first <= last < 2^48` |
+| `cada_pool_start(capacity, batch, first, last, name, memory)` | `first` and `last` are the range of generations: `first <= last < 2^48`. `name` is any word |
 | `cada_pool_take(pool)` | the handle |
 | `cada_pool_take_many(pool, most)` | how many; their handles are in the last `batch` words |
 | `cada_pool_take_run(pool, length)` | how many; their handles are where `cada_pool_take_many` puts them. A length of 0, over 64 or over the batch limit has status 3 |
@@ -160,25 +170,28 @@ is in word 0 (0 done, 1 exhausted or none, 2 stale, 3 no such run, 4 found a clo
 | `cada_pool_release_many(pool, count)` | how many came back. The caller writes `count` handles in the last `batch` words first. More than `batch` counts as `batch`; never refused |
 | `cada_pool_close(pool, handle)` | |
 | `cada_pool_reuse(pool, handle)` | status 2 if no slot is closed under the handle |
+| `cada_pool_resolve_ticket(pool, name, handle)`, and `release_ticket`, `close_ticket` and `reuse_ticket` in the same way | as the call with the handle. Status 2 if `name` is not the pool's |
 | `cada_pool_next_used(pool, start)` | the handle of the first slot from `start` on that is held (status 0) or closed (status 4); status 1 if there is none |
 | `cada_pool_release_all(pool)` | never refused. A closed slot stays closed |
 
 **Rust.** `cada_pool::Pool<'a, T>`: `words`, `start`, `start_in` (with a range of
-`Generations`), `take`, `take_many`, `take_run`, `release`, `resolve`, `release_handle`, `release_many`,
-`release_handles`, `close`, `close_handle`, `reuse`, `reuse_handle`, `next_used`, `release_all`.
-`T` names the pool, so another pool's slot does not fit.
+`Generations`), `start_named`, `take`, `take_many`, `take_run`, `release`, `resolve`, `release_handle`, `release_many`,
+`release_handles`, `close`, `close_handle`, `reuse`, `reuse_handle`, `next_used`, `release_all`,
+`ticket`, `resolve_ticket`, `release_ticket`, `close_ticket`, `reuse_ticket`. `words` is a
+constant function, so it can be the length of an array. `T` names the pool, so another pool's slot does not fit.
 
-**Bookkeeping.** `8 * (21 + capacity + ceil(capacity / 64) + batch)` bytes, all in the
-caller's memory. The compiled core is 4,644 bytes of code and no data.
+**Bookkeeping.** `8 * (22 + capacity + ceil(capacity / 64) + batch)` bytes, all in the
+caller's memory. The compiled core is 4,776 bytes of code and no data.
 
 | Slots | Batch | Bytes |
 |------:|------:|------:|
-| 64 | 8 | 752 |
-| 1,024 | 32 | 8,744 |
-| 8,192 | 32 | 66,984 |
-| 65,536 | 64 | 533,160 |
+| 64 | 8 | 760 |
+| 1,024 | 32 | 8,752 |
+| 8,192 | 32 | 66,992 |
+| 65,536 | 64 | 533,168 |
 
-**Work per call.** `take`, `resolve`, `release_handle`, `close` and `reuse` contain no loop.
+**Work per call.** `take`, `resolve`, `release_handle`, `close` and `reuse` contain no loop,
+with a handle or with a ticket.
 `take_many(k)` takes at most `min(k, batch)` slots, one step for each and one more for each
 leaf word it uses up. `release_many(k)` loops `min(k, batch)` times. Both keep a copy of one
 leaf word of the index and write the index only when they go to another. `take_run(k)` passes over the leaf words of
@@ -205,12 +218,20 @@ directly in Rust. These are instruction counts, not times; nothing has run on th
 | `release` | 33.1 | 37.1 |
 | `release`, refused as stale | 17.0 | 21.0 |
 | `take_many`, 32 slots | 854.6 | 972.2 |
-| `release_many`, 32 slots | 972.0 | 1,027.0 |
-| `take_run`, 16 slots | 1,625.9 | 1,863.6 |
+| `release_many`, 32 slots | 975.0 | 1,028.0 |
+| `take_run`, 16 slots | 1,625.4 | 1,863.9 |
 | `take_run`, refused, for each group of 64 | 8.5 | 10.4 |
 | `release_all`, for each slot of the pool | 21.1 | 22.1 |
 | `close` | 19.0 | 21.0 |
 | `reuse` | 35.1 | 39.1 |
+| `resolve_ticket` | 27.0 | 27.0 |
+| `resolve_ticket`, refused for its name | 15.0 | 16.0 |
+| `release_ticket` | 44.1 | 48.1 |
+| `close_ticket` | 30.0 | 32.0 |
+| `reuse_ticket` | 46.1 | 50.1 |
+
+A ticket's name costs 5 instructions in the core: a load, a compare, a branch, a move and a
+jump to the call with the handle. The other 6 in those rows are the test program's.
 
 Finding every slot in use in a pool of 4,096 slots takes one call of `next_used` for each, and
 one that finds no more. These are the instructions of all the calls together, with the code
@@ -227,8 +248,9 @@ group of 64. Until 0.14.0 the core read the slots one by one.
 The rows of `take_run` include passing over the groups before the run, which are full. The
 row of a refusal is one call divided by the 128 groups, all full. The `release_all` row is one
 call divided by 8,192 slots, all held. The rows of the three batch calls include the Rust code
-around the call, which changes by a few instructions with the test program: 0.14.0 left the
-compiled code of every earlier call the same, byte for byte.
+around the call, which changes by a few instructions with the test program. 0.15.0 moved the
+pool's words by one, and left the instructions of every earlier call the same but for the
+addresses in them.
 
 A `take` looks in the first middle word of the index before the top word, so it skips the top
 word in a pool of at most 4,096 slots, and in a larger one whose first 4,096 slots are not
@@ -264,6 +286,7 @@ the proofs are in `lean/Cada/Refinement/BlockTree.lean` and `Division.lean` besi
 | `fits` answers as the specification does, for every list with the counts it is given | `fits_eq` |
 | `splits`, the count of divided blocks and its limit `Config.maxNodes` answer as the specification does | `splits_eq`, `divided_eq`, `mostDivided_eq` |
 | Any sequence of plans and commits matches too | `run_eq` |
+| Every step that the specification accepts is one that `commit` can be given | `commit_is_call` |
 | `take` does what the specification's does, and changes nothing when it refuses | `take_eq` |
 | Starting accepts exactly the valid configurations that are within the limits below and fit the memory | `start_eq` |
 | On a fresh tree, `place` succeeds exactly when the specification's does, with the same blocks and state | `place_eq`, `place_refuses_unfit` |
@@ -514,6 +537,14 @@ they hold, which the brief did not spell out.
     word that nothing outside, such as a device, still uses it. A closed slot counts against
     the capacity until then, `release_all` does not free it, and `release` frees at once, as
     before.
+13. **A pool cannot know what names other pools have.** `other_name_stale` speaks of a name that
+    differs from the pool's own. That no two pools, and no two lives of one, have the same name
+    is for whoever starts them to see to. A name is not a secret,
+    and a ticket is two numbers that can be guessed. So give each client that is not trusted a
+    pool of its own.
+14. **`take_never_refuses` needs a bound on releases.** Held and closed slots do not count those
+    whose generations ran out. Before there were as many releases as a slot has generations,
+    2^48 for the whole range, there are none.
 
 ## Order of work
 
@@ -535,6 +566,7 @@ they hold, which the brief did not spell out.
 | 14 | Pool: take batches a word at a time, and give back in batches | done | |
 | 15 | Pool: give a slot back in two steps, and find the slots that are out | done | device work in flight when a client goes away |
 | 16 | Pool: pass over 64 free slots at a time when looking for slots that are out | done | MM4.3, MM4.5 |
+| 17 | Pool: check a pool's name in the core, say how each call changes the counts, and make every size a constant function. Block tree: lemmas that Odo had proved for itself | done | tickets, request tables |
 
 A call that hands out a block at an address the caller picks is not needed. `commit`
 already accepts any split and take that fits the tree, and a range that must go to one

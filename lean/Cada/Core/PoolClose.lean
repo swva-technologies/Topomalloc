@@ -29,23 +29,23 @@ structure Marked (m m' : Mem) (i : Nat) (v : UInt64) : Prop where
   /-- Still a pool. -/
   wf : Wf m'
   /-- The slot has the word, and no other slot changed. -/
-  slots : ∀ j < cap m, m'.read (21 + j) = if j = i then v else m.read (21 + j)
+  slots : ∀ j < cap m, m'.read (22 + j) = if j = i then v else m.read (22 + j)
   /-- Nothing else changed. -/
-  frame : ∀ x, (x < 21 ∨ 21 + cap m ≤ x) → m'.read x = m.read x
+  frame : ∀ x, (x < 22 ∨ 22 + cap m ≤ x) → m'.read x = m.read x
 
 theorem Wf.mark {m : Mem} (h : Wf m) {i v : UInt64} (hi : i.toNat < cap m)
     (hv : WordOk (lastGen m) v) (hf : freeWord v = false)
-    (h0 : freeWord (m.read (21 + i.toNat)) = false) (hd : (21 + i).toNat < m.size) :
-    Marked m (m.set (21 + i) v hd) i.toNat v := by
+    (h0 : freeWord (m.read (22 + i.toNat)) = false) (hd : (22 + i).toNat < m.size) :
+    Marked m (m.set (22 + i) v hd) i.toNat v := by
   have ea := (h.slot_addr hi).1
   have hle := h.index.le
-  have r : ∀ x, (m.set (21 + i) v hd).read x = if x = 21 + i.toNat then v else m.read x := by
+  have r : ∀ x, (m.set (22 + i) v hd).read x = if x = 22 + i.toNat then v else m.read x := by
     intro x; rw [Mem.read_set, ea]
-  have es : (m.set (21 + i) v hd).size = m.size := Mem.size_set ..
-  generalize m.set (21 + i) v hd = m' at r es ⊢
-  have fr : ∀ x, (x < 21 ∨ 21 + cap m ≤ x) → m'.read x = m.read x := fun x hx => by
+  have es : (m.set (22 + i) v hd).size = m.size := Mem.size_set ..
+  generalize m.set (22 + i) v hd = m' at r es ⊢
+  have fr : ∀ x, (x < 22 ∨ 22 + cap m ≤ x) → m'.read x = m.read x := fun x hx => by
     rw [r, ite_eq_right (by omega)]
-  have rs : ∀ j < cap m, m'.read (21 + j) = if j = i.toNat then v else m.read (21 + j) := by
+  have rs : ∀ j < cap m, m'.read (22 + j) = if j = i.toNat then v else m.read (22 + j) := by
     intro j _
     rw [r]
     by_cases e : j = i.toNat
@@ -69,9 +69,9 @@ theorem Wf.mark {m : Mem} (h : Wf m) {i v : UInt64} (hi : i.toNat < cap m)
     · exact h.slot j hj
 
 theorem close_mark {m : Mem} (h : Wf m) (a : UInt64) (hi : (a &&& 0xffff).toNat < cap m)
-    (hw : m.read (21 + (a &&& 0xffff).toNat) = heldWord a)
-    (hd : (21 + (a &&& 0xffff)).toNat < m.size) :
-    Marked m (m.set (21 + (a &&& 0xffff)) (closedWord a) hd) (a &&& 0xffff).toNat (closedWord a) := by
+    (hw : m.read (22 + (a &&& 0xffff).toNat) = heldWord a)
+    (hd : (22 + (a &&& 0xffff)).toNat < m.size) :
+    Marked m (m.set (22 + (a &&& 0xffff)) (closedWord a) hd) (a &&& 0xffff).toNat (closedWord a) := by
   have hs := h.slot _ hi
   have hg := lastGen_lt m
   rw [hw] at hs
@@ -83,9 +83,9 @@ theorem close_mark {m : Mem} (h : Wf m) (a : UInt64) (hi : (a &&& 0xffff).toNat 
   · rw [hw]; unfold freeWord; rw [toNat_heldWord]; exact decide_eq_false (by omega)
 
 theorem reopen_mark {m : Mem} (h : Wf m) (a : UInt64) (hi : (a &&& 0xffff).toNat < cap m)
-    (hw : m.read (21 + (a &&& 0xffff).toNat) = closedWord a)
-    (hd : (21 + (a &&& 0xffff)).toNat < m.size) :
-    Marked m (m.set (21 + (a &&& 0xffff)) (heldWord a) hd) (a &&& 0xffff).toNat (heldWord a) := by
+    (hw : m.read (22 + (a &&& 0xffff).toNat) = closedWord a)
+    (hd : (22 + (a &&& 0xffff)).toNat < m.size) :
+    Marked m (m.set (22 + (a &&& 0xffff)) (heldWord a) hd) (a &&& 0xffff).toNat (heldWord a) := by
   have hs := h.slot _ hi
   have hg := lastGen_lt m
   rw [hw] at hs
@@ -104,23 +104,23 @@ def close (p : Pool) (h : UInt64) : Pool :=
   if h1 : i < p.mem.get 2 (by simp; omega) then
     have hi : i.toNat < cap p.mem := by simpa [cap, UInt64.lt_iff_toNat_lt] using h1
     have ha := p.wf.slot_addr hi
-    if h2 : p.mem.get (21 + i) (by omega) = heldWord h then
-      have hd : (21 + i).toNat < p.mem.size := by omega
-      Pool.status ⟨p.mem.set (21 + i) (closedWord h) hd,
+    if h2 : p.mem.get (22 + i) (by omega) = heldWord h then
+      have hd : (22 + i).toNat < p.mem.size := by omega
+      Pool.status ⟨p.mem.set (22 + i) (closedWord h) hd,
         (close_mark p.wf h hi (by rw [Mem.get_eq, ha.1] at h2; exact h2) hd).wf⟩ 0
     else p.status 2
   else p.status 2
 
 /-- What `reuse` leaves behind: the slot is held again, and then given back. -/
 theorem reuse_spec {m : Mem} (h : Wf m) (a : UInt64) (hi : (a &&& 0xffff).toNat < cap m)
-    (hw : m.read (21 + (a &&& 0xffff).toNat) = closedWord a)
-    (hd : (21 + (a &&& 0xffff)).toNat < m.size) :
-    ∃ (w : Wf (m.set (21 + (a &&& 0xffff)) (heldWord a) hd))
-      (hi' : (a &&& 0xffff).toNat < cap (m.set (21 + (a &&& 0xffff)) (heldWord a) hd)),
-      Returned (m.set (21 + (a &&& 0xffff)) (heldWord a) hd) (giveBack _ w (a &&& 0xffff) hi')
+    (hw : m.read (22 + (a &&& 0xffff).toNat) = closedWord a)
+    (hd : (22 + (a &&& 0xffff)).toNat < m.size) :
+    ∃ (w : Wf (m.set (22 + (a &&& 0xffff)) (heldWord a) hd))
+      (hi' : (a &&& 0xffff).toNat < cap (m.set (22 + (a &&& 0xffff)) (heldWord a) hd)),
+      Returned (m.set (22 + (a &&& 0xffff)) (heldWord a) hd) (giveBack _ w (a &&& 0xffff) hi')
         (a &&& 0xffff).toNat := by
   have k := reopen_mark h a hi hw hd
-  have ec : cap (m.set (21 + (a &&& 0xffff)) (heldWord a) hd) = cap m := by
+  have ec : cap (m.set (22 + (a &&& 0xffff)) (heldWord a) hd) = cap m := by
     unfold cap; rw [k.frame 2 (.inl (by omega))]
   refine ⟨k.wf, by rw [ec]; exact hi, giveBack_spec k.wf _ _ ?_⟩
   rw [k.slots _ hi, ite_eq_left rfl, toNat_heldWord]; omega
@@ -133,10 +133,10 @@ def reuse (p : Pool) (h : UInt64) : Pool :=
   if h1 : i < p.mem.get 2 (by simp; omega) then
     have hi : i.toNat < cap p.mem := by simpa [cap, UInt64.lt_iff_toNat_lt] using h1
     have ha := p.wf.slot_addr hi
-    if h2 : p.mem.get (21 + i) (by omega) = closedWord h then
-      have hd : (21 + i).toNat < p.mem.size := by omega
+    if h2 : p.mem.get (22 + i) (by omega) = closedWord h then
+      have hd : (22 + i).toNat < p.mem.size := by omega
       have k := reuse_spec p.wf h hi (by rw [Mem.get_eq, ha.1] at h2; exact h2) hd
-      Pool.status ⟨giveBack (p.mem.set (21 + i) (heldWord h) hd) k.1 i k.2.1, k.2.2.wf⟩ 0
+      Pool.status ⟨giveBack (p.mem.set (22 + i) (heldWord h) hd) k.1 i k.2.1, k.2.2.wf⟩ 0
     else p.status 2
   else p.status 2
 
@@ -167,9 +167,9 @@ theorem dropLowest_lt {x : UInt64} (hx : x ≠ 0) : (dropLowest x).toNat < x.toN
 /-- Where the leaf word of a group is. -/
 theorem Wf.leaf_addr {m : Mem} (h : Wf m) {c j : UInt64} (hc : c.toNat = cap m)
     (hj : 64 * j.toNat < cap m) :
-    (21 + c + j).toNat = 21 + cap m + j.toNat ∧ 21 + cap m + j.toNat < m.size := by
+    (22 + c + j).toNat = 22 + cap m + j.toNat ∧ 22 + cap m + j.toNat < m.size := by
   have := h.index.le; have := h.index.room; unfold wordsFor at this
-  have e : (21 + c).toNat = 21 + cap m := by rw [toNat_addr (by simp) (by omega), hc]; rfl
+  have e : (22 + c).toNat = 22 + cap m := by rw [toNat_addr (by simp) (by omega), hc]; rfl
   exact ⟨by rw [toNat_addr (by omega) (by omega), e], by omega⟩
 
 /-- Finds the first slot that is held or closed, from group `j` of 64 on. In that group it
@@ -184,7 +184,7 @@ def scanUsed (p : Pool) (c j out : UInt64) (hc : c.toNat = cap p.mem)
     if h : i < c then
       have hi : i.toNat < cap p.mem := by rw [← hc]; exact h
       have ha := p.wf.slot_addr hi
-      let s := p.mem.get (21 + i) (by omega)
+      let s := p.mem.get (22 + i) (by omega)
       if Out s then report p s i else scanUsed p c j (dropLowest out) hc hj
     else p.status 1
   else
@@ -195,7 +195,7 @@ def scanUsed (p : Pool) (c j out : UInt64) (hc : c.toNat = cap p.mem)
         have h := UInt64.lt_iff_toNat_lt.mp h
         rw [toNat_shl6 (by omega)] at h; omega
       have ha := p.wf.leaf_addr hc hk
-      scanUsed p c k (flip (p.mem.get (21 + c + k) (by rw [ha.1]; exact ha.2))) hc hk
+      scanUsed p c k (flip (p.mem.get (22 + c + k) (by rw [ha.1]; exact ha.2))) hc hk
     else p.status 1
 termination_by (1024 - j.toNat, out.toNat)
 decreasing_by
@@ -213,13 +213,13 @@ def nextUsed (p : Pool) (start : UInt64) : Pool :=
   if h : start < c then
     have hi : start.toNat < cap p.mem := by rw [← hc]; exact h
     have ha := p.wf.slot_addr hi
-    let s := p.mem.get (21 + start) (by omega)
+    let s := p.mem.get (22 + start) (by omega)
     if Out s then report p s start
     else
       let j := start >>> (6 : UInt64)
       have hj : 64 * j.toNat < cap p.mem := by simp only [j, toNat_shift6]; omega
       have hl := p.wf.leaf_addr hc hj
-      scanUsed p c j (flip (p.mem.get (21 + c + j) (by omega)) &&&
+      scanUsed p c j (flip (p.mem.get (22 + c + j) (by omega)) &&&
         ((0xffffffffffffffff : UInt64) <<< (start &&& 63))) hc hj
   else p.status 1
 

@@ -90,14 +90,14 @@ namespace Pool
 
 /-- Slots `i` to `i + n - 1` are in one word of the index, and free. -/
 def RunAt (m : Mem) (n i : Nat) : Prop :=
-  i % 64 + n ≤ 64 ∧ ∀ t < n, i + t < cap m ∧ freeWord (m.read (21 + (i + t))) = true
+  i % 64 + n ≤ 64 ∧ ∀ t < n, i + t < cap m ∧ freeWord (m.read (22 + (i + t))) = true
 
 /-- The runs are where the leaf words have as many bits set side by side. -/
 theorem runAt_iff {m : Mem} (h : Wf m) {n i : Nat} (hn : 0 < n) (hi : i / 64 < wordsFor (cap m)) :
-    RunAt m n i ↔ ∀ t < n, bit (m.read (21 + cap m + i / 64)) (i % 64 + t) = true := by
+    RunAt m n i ↔ ∀ t < n, bit (m.read (22 + cap m + i / 64)) (i % 64 + t) = true := by
   have key : ∀ t, i % 64 + t < 64 →
-      (bit (m.read (21 + cap m + i / 64)) (i % 64 + t) = true ↔
-        i + t < cap m ∧ freeWord (m.read (21 + (i + t))) = true) := by
+      (bit (m.read (22 + cap m + i / 64)) (i % 64 + t) = true ↔
+        i + t < cap m ∧ freeWord (m.read (22 + (i + t))) = true) := by
     intro t ht
     rw [h.index.leaf _ hi _ ht, show 64 * (i / 64) + (i % 64 + t) = i + t by omega]
     simp
@@ -110,7 +110,7 @@ theorem runAt_iff {m : Mem} (h : Wf m) {n i : Nat} (hn : 0 < n) (hi : i / 64 < w
 
 /-- The lowest run of `n` free slots, in the leaf words from `j` on, or all bits set if
 there is none. There are `c` words, and the first is word `base`. -/
-def findRun (m : Mem) (h : Wf m) (base c n j : UInt64) (hb : base.toNat = 21 + cap m)
+def findRun (m : Mem) (h : Wf m) (base c n j : UInt64) (hb : base.toNat = 22 + cap m)
     (hc : c.toNat = wordsFor (cap m)) : UInt64 :=
   if hj : j < c then
     have hj' : j.toNat < c.toNat := hj
@@ -127,7 +127,7 @@ decreasing_by
   have := c.toNat_lt
   rw [UInt64.toNat_add]; simp; omega
 
-theorem findRun_spec {m : Mem} (h : Wf m) (base c n j : UInt64) (hb : base.toNat = 21 + cap m)
+theorem findRun_spec {m : Mem} (h : Wf m) (base c n j : UInt64) (hb : base.toNat = 22 + cap m)
     (hc : c.toNat = wordsFor (cap m)) (hn : 0 < n.toNat ∧ n.toNat ≤ 64)
     (hlow : ∀ i, i / 64 < j.toNat → ¬ RunAt m n.toNat i) :
     if findRun m h base c n j hb hc = 0xffffffffffffffff then ∀ i, ¬ RunAt m n.toNat i
@@ -193,7 +193,7 @@ theorem findRun_spec {m : Mem} (h : Wf m) (base c n j : UInt64) (hb : base.toNat
 to word `base + t`. The answer word gets the count. -/
 def issueRun (p : Pool) (base i n t : UInt64) (hb : base.toNat = batchAt p.mem)
     (hn : n.toNat ≤ batch p.mem) (hf : ∀ s, t.toNat ≤ s → s < n.toNat →
-      i.toNat + s < cap p.mem ∧ freeWord (p.mem.read (21 + (i.toNat + s))) = true) : Pool :=
+      i.toNat + s < cap p.mem ∧ freeWord (p.mem.read (22 + (i.toNat + s))) = true) : Pool :=
   if ht : t < n then
     have ht' : t.toNat < n.toNat := ht
     have hle := p.wf.index.le
@@ -205,7 +205,7 @@ def issueRun (p : Pool) (base i n t : UInt64) (hb : base.toNat = batchAt p.mem)
       rw [UInt64.toNat_add]; unfold batchAt at hb; omega
     have hd : (base + t).toNat < p.mem.size := by have := p.wf.room; omega
     have hi : (i + t).toNat < cap p.mem := by omega
-    have hfi : freeWord (p.mem.read (21 + (i + t).toNat)) = true := by rw [ei]; exact f0.2
+    have hfi : freeWord (p.mem.read (22 + (i + t).toNat)) = true := by rw [ei]; exact f0.2
     have s := issueAt_spec p.wf (i + t) hi hfi (base + t) hd (.inr (by omega))
     have h2 : cap (issueAt p.mem p.wf (i + t) hi hfi (base + t) hd) = cap p.mem := by
       unfold cap; rw [s.frame 2 (by unfold batchAt at hb; omega) (.inl (by omega))]
@@ -234,7 +234,7 @@ def takeRun (p : Pool) (n : UInt64) : Pool :=
   if hn : (n ≠ 0 ∧ n ≤ 64) ∧ n ≤ b then
     let c := p.mem.get 2 (by simp; omega)
     have ec : c.toNat = cap p.mem := by simp [c, cap]
-    have hb : (21 + c).toNat = 21 + cap p.mem := by
+    have hb : (22 + c).toNat = 22 + cap p.mem := by
       rw [toNat_addr (by simp) (by omega), ec]; rfl
     have hw : ((c + 63) >>> (6 : UInt64)).toNat = wordsFor (cap p.mem) := by
       rw [toNat_shift6, UInt64.toNat_add]; unfold wordsFor; simp; omega
@@ -242,7 +242,7 @@ def takeRun (p : Pool) (n : UInt64) : Pool :=
       have h1 : n.toNat ≠ 0 := fun e => hn.1.1 (UInt64.toNat_inj.mp e)
       have h2 : n.toNat ≤ (64 : UInt64).toNat := hn.1.2
       simp at h2; omega
-    let i := findRun p.mem p.wf (21 + c) ((c + 63) >>> (6 : UInt64)) n 0 hb hw
+    let i := findRun p.mem p.wf (22 + c) ((c + 63) >>> (6 : UInt64)) n 0 hb hw
     if hi : i = 0xffffffffffffffff then p.status 1
     else
       (issueRun p (batchBase c) i n 0
@@ -254,7 +254,7 @@ def takeRun (p : Pool) (n : UInt64) : Pool :=
           have : n.toNat ≤ b.toNat := hn.2
           omega)
         (fun s _ h2 => by
-          have := findRun_spec p.wf (21 + c) ((c + 63) >>> (6 : UInt64)) n 0 hb hw hn1
+          have := findRun_spec p.wf (22 + c) ((c + 63) >>> (6 : UInt64)) n 0 hb hw hn1
             (fun _ h => absurd h (Nat.not_lt_zero _))
           rw [ite_eq_right hi] at this
           exact this.1.2 s h2)).status 0

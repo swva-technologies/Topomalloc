@@ -921,4 +921,50 @@ theorem take_ok_iff {s : State} (hs : s.Invariant) (k : Nat) :
       · exact absurd hb h
     · exact ⟨b, s', rfl⟩
 
+/-- Enough steps for a `drive` to finish are enough when there are more. -/
+theorem drive_more {κ : Type} (call : κ → Step → κ × Bool) (k : Nat) :
+    ∀ {n m : Nat} {x : κ} {s : State}, n ≤ m →
+      (drive call k n x s).result ≠ .error .unfinished →
+      drive call k m x s = drive call k n x s := by
+  intro n
+  induction n with
+  | zero => intro m x s _ h; exact absurd rfl h
+  | succ n ih =>
+    intro m x s hm h
+    obtain ⟨m, rfl⟩ : ∃ m', m = m' + 1 := ⟨m - 1, by omega⟩
+    unfold drive at h ⊢
+    rcases hp : plan s k with e | step
+    · rfl
+    simp only [hp] at h ⊢
+    rcases hc : call x step with ⟨x', _ | _⟩
+    · rfl
+    simp only [hc] at h ⊢
+    rcases ht : commit s step with e | s'
+    · rfl
+    simp only [ht] at h ⊢
+    cases step <;> first
+      | rfl
+      | (simp only at h ⊢; rw [ih (by omega) h])
+
+/-- One planned step brings `take` nearer to the block it was going to take. -/
+theorem take_after {s s' : State} (hs : s.Invariant) {k : Nat}
+    {step : Step} (hp : plan s k = .ok step)
+    (hc : commit s step = .ok s') :
+    match step with
+    | .take b => take s k = .ok (b, s')
+    | _ => take s' k = take s k := by
+  have hcfg := (commit_spec hs hc).2.1
+  have fin := (drive_finishes (fun _ _ => ((), true)) () hs k).2.1
+  obtain ⟨f, hf⟩ : ∃ f, s.config.stepBound k = f + 1 := ⟨_, rfl⟩
+  have key : drive (fun _ _ => ((), true)) k (f + 1) () s = match step with
+      | .take b => ⟨s', (), [step], .ok b⟩
+      | _ => let d := drive (fun _ _ => ((), true)) k f () s'
+             { d with trace := step :: d.trace } := by
+    rw [drive]; simp only [hp, hc]; cases step <;> rfl
+  unfold take
+  rw [hcfg, hf, key]
+  rw [hf, key] at fin
+  cases step <;> simp only at fin ⊢
+  all_goals rw [drive_more _ k (Nat.le_succ f) fin]
+
 end Cada.BlockTree

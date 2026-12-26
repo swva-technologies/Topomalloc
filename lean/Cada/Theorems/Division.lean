@@ -144,6 +144,18 @@ theorem blocks_length (s : State) : s.blocks.length = 2 * s.nodes + s.roots.leng
     simp only [List.flatMap_cons, List.length_append, Tree.blocks_length, ih, List.map_cons,
       List.sum_cons, List.length_cons]; omega
 
+/-- A tree that nobody has divided has its roots for blocks, and no other. -/
+theorem started_blocks {c : Config} {tree : State}
+    (h : start c = .ok tree) : tree.nodes = 0 ∧ tree.roots.length = c.roots.length := by
+  unfold start at h
+  split at h
+  · cases h
+    simp only [State.nodes, List.map_map, List.length_map, and_true]
+    induction c.roots with
+    | nil => rfl
+    | cons _ _ ih => simpa [Tree.nodes] using ih
+  · cases h
+
 /-- The blocks that are not divided. -/
 theorem leaves_length (s : State) :
     s.live.length + s.free.length = s.nodes + s.roots.length := by

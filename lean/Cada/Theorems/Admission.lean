@@ -464,6 +464,27 @@ theorem fits_ok_iff {s : State} (hs : s.Invariant) (demands : List Demand) :
     obtain ⟨hb, hk⟩ := List.mem_filter.mp hb
     exact regions_cover hs (by simpa using hk) (ha b hb)
 
+/-- `fits` answers exactly whether taking the demands largest first
+succeeds. -/
+theorem takeAll_iff_fits {s : State} (hs : s.Invariant)
+    {ds : List Demand} (hsort : ds.Pairwise fun a b => b.order ≤ a.order) :
+    (∃ x, takeAll s ds = .ok x) ↔ fits s ds = .ok () := by
+  refine ⟨fun ⟨⟨placed, s'⟩, h⟩ => ?_, fits_takeAll hs hsort⟩
+  obtain ⟨h1, h2, h3, h4, h5⟩ := takeAll_ok hs h
+  have hp := (h5.pairwise_iff fun h => Block.Disjoint.symm h).mp
+    (live_pairwise h3)
+  rw [List.pairwise_append] at hp
+  refine (fits_ok_iff hs ds).mpr ⟨fun d hd => ?_, placed.map (·.2), ?_, hp.1, ?_⟩
+  · rw [← h1] at hd
+    obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hd
+    exact (h2 p hp).2
+  · rw [← h1, List.map_map, List.map_map]
+    exact List.map_congr_left fun p hp => (h2 p hp).1
+  · intro b hb
+    have hg := live_geometry h3 (h5.mem_iff.mpr (List.mem_append_left _ hb))
+    rw [h4] at hg
+    exact ⟨hg.1, hg.2.1, fun l hl => hp.2.2 b hb l hl⟩
+
 /-- After a yes, each largest demand in turn can be driven through the kernel. The
 allocator never refuses it. Either it gets its block and the others still fit, or the
 kernel refused a step and all of them still fit. -/

@@ -121,8 +121,8 @@ extern "C" fn run() -> ! {
 
 /// The budgets of the pool's rows. A row that finds all slots in use makes one call for each
 /// and one more.
-const POOL_BUDGETS: [u64; 16] = {
-    let mut budgets = [BUDGET; 16];
+const POOL_BUDGETS: [u64; 21] = {
+    let mut budgets = [BUDGET; 21];
     budgets[13] = 2 * BUDGET;
     budgets[14] = 65 * BUDGET;
     budgets[15] = 4097 * BUDGET;
@@ -182,9 +182,9 @@ fn report<const N: usize>(
 
 /// Measures each call on a pool with its low half taken, so that a take passes
 /// through every level of the index.
-fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<16>> {
+fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<21>> {
     use pool::replay::Subject;
-    let mut pool = M::start(memory, CAPACITY, BATCH, (0, (1 << 48) - 1))?;
+    let mut pool = M::start(memory, CAPACITY, BATCH, (0, (1 << 48) - 1), 1)?;
     for _ in 0..CAPACITY / 2 {
         pool.take()?;
     }
@@ -219,7 +219,7 @@ fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<16>>
     let all = (retired() - start) * CALLS / u64::from(CAPACITY);
     drop(pool);
     // A pool of one middle word.
-    let mut pool = M::start(memory, 4096, BATCH, (0, (1 << 48) - 1))?;
+    let mut pool = M::start(memory, 4096, BATCH, (0, (1 << 48) - 1), 1)?;
     let small = count(&mut handles, |h| *h = pool.take().unwrap_or(u64::MAX));
     good &= !handles.contains(&u64::MAX);
     let mut batch = [Handle::from_raw(0); BATCH as usize];
@@ -235,6 +235,9 @@ fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<16>>
     good &= back == BATCH as usize;
     let [close, reuse, none_used, one_used, some_used, all_used] =
         measure_two_steps(&mut pool, &mut handles)?;
+    drop(pool);
+    let [resolve_ticket, other_name, release_ticket, close_ticket, reuse_ticket] =
+        measure_tickets(&mut M::start(memory, 4096, BATCH, (0, (1 << 48) - 1), 1)?)?;
     if !good || !none || given != CALLS / 10 * u64::from(BATCH) + CALLS / 100 * 16 {
         return None;
     }
@@ -255,6 +258,11 @@ fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<16>>
         ("next_used, to find all: 1 of 4,096", one_used),
         ("next_used, to find all: 64 of 4,096", some_used),
         ("next_used, to find all: 4,096 of 4,096", all_used),
+        ("resolve_ticket", resolve_ticket),
+        ("resolve_ticket, refused for its name", other_name),
+        ("release_ticket", release_ticket),
+        ("close_ticket", close_ticket),
+        ("reuse_ticket, after close_ticket", reuse_ticket),
     ])
 }
 
@@ -278,6 +286,30 @@ fn measure_two_steps(
     keep(pool, |i| i == 4095)?;
     let one = walk(pool, 1)?;
     good.then_some([close, reuse, none, one, some, all])
+}
+
+/// Measures the calls with a ticket, on a pool with name 1. The pool's name and another are
+/// read from memory, as a ticket that came from outside is.
+#[inline(never)]
+fn measure_tickets(pool: &mut impl pool::replay::Subject) -> Option<[u64; 5]> {
+    let mut handles = [0; CALLS as usize];
+    for handle in &mut handles {
+        *handle = pool.take()?;
+    }
+    let (name, other) = (black_box(1), black_box(2));
+    let empty = count(&mut handles, |h| *h = black_box(*h));
+    let mut good = true;
+    let resolve = count(&mut handles, |h| good &= pool.present(2, name, *h).is_ok());
+    let refused = count(&mut handles, |h| {
+        good &= pool.present(2, other, *h).is_err()
+    });
+    let release = count(&mut handles, |h| good &= pool.present(3, name, *h).is_ok());
+    for handle in &mut handles {
+        *handle = pool.take()?;
+    }
+    let close = count(&mut handles, |h| good &= pool.present(7, name, *h).is_ok());
+    let reuse = count(&mut handles, |h| good &= pool.present(8, name, *h).is_ok());
+    good.then(|| [resolve, refused, release, close, reuse].map(|n| n.saturating_sub(empty)))
 }
 
 /// The instructions to find every slot in use, if there are this many: one call for each
