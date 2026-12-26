@@ -5,7 +5,8 @@ import Cada.Refinement.BlockTree
 /-!
 # Counting splits: the core does what the specification says
 
-`divided_eq`: the core's count of divided blocks is the specification's.
+`divided_eq` and `mostDivided_eq`: the core's count of divided blocks, and of the most
+that can ever be, are the specification's.
 
 `splits_eq`: for every tree and every list of demands that the wanted counts describe, the
 core gives the specification's number, or refuses for the same reason. The count is one
@@ -23,13 +24,16 @@ theorem nodes_overRoots (m : Mem) :
   unfold State.nodes stateOf overRoots
   rw [Nat.sub_zero, ← List.range_eq_range', List.map_map]; rfl
 
+theorem maxNodes_overRoots (m : Mem) :
+    (stateOf m).config.maxNodes = overRoots m (fun r => 2 ^ levelOf m r - 1) 0 := by
+  unfold Cada.BlockTree.Config.maxNodes State.config stateOf overRoots
+  rw [Nat.sub_zero, ← List.range_eq_range', List.map_map, List.map_map]
+  congr 1
+  refine List.map_congr_left fun r _ => ?_
+  simp [rootOf]
+
 theorem maxNodes_le {m : Mem} (h : Wf m) : (stateOf m).config.maxNodes ≤ 2 ^ 46 := by
-  have e : (stateOf m).config.maxNodes = overRoots m (fun r => 2 ^ levelOf m r - 1) 0 := by
-    unfold Cada.BlockTree.Config.maxNodes State.config stateOf overRoots
-    rw [Nat.sub_zero, ← List.range_eq_range', List.map_map, List.map_map]
-    congr 1
-    refine List.map_congr_left fun r _ => ?_
-    simp [rootOf]
+  have e := maxNodes_overRoots m
   have := overRoots_le (m := m) (f := fun r => 2 ^ levelOf m r - 1) (fun r hr => by
     have := Nat.pow_le_pow_right (n := 2) (by decide) (h.room r hr).level
     omega) _ 0 rfl
@@ -47,6 +51,15 @@ theorem divided_eq (p : BlockTree) : (dividedAll p).toNat = p.state.nodes := by
     omega)
   simp only [UInt64.toNat_zero, Nat.zero_add] at h4
   rw [dividedAll, h4, ← h3]; rfl
+
+/-- The core's limit on divided blocks is the specification's. -/
+theorem mostDivided_eq (p : BlockTree) : (mostDividedAll p).toNat = p.state.config.maxNodes := by
+  have h1 := maxNodes_le p.wf
+  have h2 := maxNodes_overRoots p.mem
+  have h3 := mostFrom_spec p.wf 0 0 (by
+    simp only [UInt64.toNat_zero]; rw [← h2]; omega)
+  simp only [UInt64.toNat_zero, Nat.zero_add] at h3
+  rw [mostDividedAll, h3, ← h2]; rfl
 
 /-- The specification's free blocks of one order. -/
 theorem freeAt_eq {m : Mem} (h : Wf m) (t : Nat) :

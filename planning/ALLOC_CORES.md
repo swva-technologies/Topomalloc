@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Proved allocator cores for Odo
 
-**Status (2026-12-25, v0.11.0):** specifications written and every statement below
+**Status (2026-12-25, v0.12.0):** specifications written and every statement below
 proved. All three cores run: each is proved to match its specification and linked into
 Rust. Odo can pin them. Six calls and a choice of generations beyond the first brief are
 done too, for what Odo's plan needs. The Linux allocator that this repository used to hold was
@@ -217,7 +217,7 @@ the proofs are in `lean/Cada/Refinement/BlockTree.lean` and `Division.lean` besi
 |------|---------|
 | Planning and committing change the state and answer as the specification does, on every argument | `plan_eq`, `commit_eq`, `planMerge_eq` |
 | `fits` answers as the specification does, for every list with the counts it is given | `fits_eq` |
-| `splits` and the count of divided blocks answer as the specification does | `splits_eq`, `divided_eq` |
+| `splits`, the count of divided blocks and its limit `Config.maxNodes` answer as the specification does | `splits_eq`, `divided_eq`, `mostDivided_eq` |
 | Any sequence of plans and commits matches too | `run_eq` |
 | `take` does what the specification's does, and changes nothing when it refuses | `take_eq` |
 | Starting accepts exactly the valid configurations that are within the limits below and fit the memory | `start_eq` |
@@ -229,7 +229,7 @@ the proofs are in `lean/Cada/Refinement/BlockTree.lean` and `Division.lean` besi
 block to a root. `start` refuses anything else. The specification has none of these
 limits.
 
-**C ABI.** Each call but the three that only read takes the tree's memory and returns the same
+**C ABI.** Each call but the four that only read takes the tree's memory and returns the same
 pointer. Its status is in word 0: 0 done, 1 bad configuration, 2 order too small, 3 exhausted, 4 not free, 5 not
 live, 6 too little memory or demands that overlap the trees. The steps are 0 take, 1 split, 2 merge, 3 release; `commit`
 reads any other number as release.
@@ -245,6 +245,7 @@ reads any other number as release.
 | `cada_tree_plan_merge(tree)` | as `cada_tree_plan`; status 3 if there is no merge |
 | `cada_tree_splits(tree, wanted)` | returns the number of splits, or `2^63` plus the status, and writes nothing; `wanted` is as for `cada_tree_fits` |
 | `cada_tree_divided(tree)` | returns how many blocks are divided, and writes nothing |
+| `cada_tree_most_divided(tree)` | returns the most that can ever be divided, and writes nothing |
 
 Before `cada_tree_start`, the caller writes the offset of root `r` in word `6 + 3r` and
 its order in word `7 + 3r`. The memory has at least 6 words. Before `cada_tree_place`, on
@@ -258,7 +259,7 @@ is refused.
 
 **Bookkeeping.** `8 * (6 + 3 * roots + sum of 2^(levels + 1))` bytes, where a root's
 `levels` is its order less the smallest block's. `place` needs 16 more bytes for each
-block it places. The compiled core is 3,588 bytes of
+block it places. The compiled core is 3,808 bytes of
 code and no data.
 
 | Roots | Smallest block | Bytes |
@@ -274,7 +275,7 @@ levels. `commit` reads each root at most once and then walks up at most 30 level
 the demands 65 times and takes once for each. `start` works once
 over the words. `fits` walks over the trees once for each order that is wanted, and
 `plan_merge` at most once. `splits` walks once for each order that is wanted or divided on
-the way, and `divided` once. A walk uses no stack. `fits` skips every part without a free
+the way, and `divided` once. `most_divided` reads each root once. A walk uses no stack. `fits` skips every part without a free
 block large enough to count, and `plan_merge` every part without one above the smallest
 size. `splits` skips every part without a free block of the order, and `divided` every part
 that is whole.
@@ -300,9 +301,10 @@ from an undivided half and includes the splits.
 | `splits`, for 3 orders | 1,967.0 | 2,536.0 |
 | `splits`, for each separate free block | 81.1 | 58.2 |
 | `divided`, for each divided block | 41.0 | 26.0 |
+| `most_divided`, for 4 roots | 33.0 | 68.0 |
 
 Each row for a separate free block is one call on a tree with 4,096 smallest blocks free, no two of them side by
-side, divided by 4,096. The last row is one call on the same tree. `splits` for 3 orders is
+side, divided by 4,096. The `divided` row is one call on the same tree. `splits` for 3 orders is
 measured with every merge made. These three rows and `plan_merge` have a budget of 32 instructions over
 the Rust version instead of 16: the core's walk takes one step for each move up or
 down, and none of these calls is on a path that a guest waits for.
@@ -311,7 +313,7 @@ The Rust version is higher because it checks its array bounds at run time and th
 has proved them. It is safe Rust with the same layout and algorithm, not the fastest
 Rust possible.
 
-What is trusted is what the pool trusts. 6,742 calls, among them 100 placements, answered by the specification are
+What is trusted is what the pool trusts. 6,751 calls, among them 100 placements, answered by the specification are
 replayed on the host and on the emulated target.
 
 ### Region heap
@@ -480,6 +482,7 @@ they hold, which the brief did not spell out.
 | 10 | Block tree: say how many blocks a list divides, and how many are divided | done | the kernel objects a grant uses |
 | 11 | Pool: start with a chosen range of generations | done | MM4.1 |
 | 12 | Pool: take consecutive slots | done | slots that one retype fills |
+| 13 | Block tree: prove the limit on divided blocks for the code that runs | done | Y8, for MM6.3 |
 
 A call that hands out a block at an address the caller picks is not needed. `commit`
 already accepts any split and take that fits the tree, and a range that must go to one

@@ -10,7 +10,8 @@ smallest order up, it compares what is needed with the free blocks of that order
 missing must come from dividing half as many blocks of the next order. It counts the free
 blocks of an order only when some are needed.
 
-`dividedAll` counts the blocks that are divided now.
+`dividedAll` counts the blocks that are divided now, and `mostDividedAll` the most that
+can ever be.
 
 The core only reads: it changes neither the tree nor the answer words.
 -/
@@ -427,6 +428,51 @@ theorem dividedFrom_spec {m : Mem} (h : Wf m) (r acc : UInt64)
 It only reads, so it has no `@[export]`; `fitsAll` says why. Its C name is
 `cada_tree_divided`. -/
 def dividedAll (p : @& BlockTree) : UInt64 := dividedFrom p.mem p.wf 0 0
+
+/-! ## The most that can be divided -/
+
+/-- Adds up `2 ^ level - 1`, the divisions a root has room for, from root `r` on, and `acc`. -/
+def mostFrom (m : Mem) (h : Wf m) (r acc : UInt64) : UInt64 :=
+  if hr : r < m.get 5 (by have := h.table; simp; omega) then
+    have ha := h.row (by simpa [count, UInt64.lt_iff_toNat_lt] using hr)
+    mostFrom m h (r + 1) (acc + (single (m.get (row r + 1) (by omega)) - 1))
+  else acc
+termination_by (count m) - r.toNat
+decreasing_by
+  have hr' : r.toNat < count m := by simpa [count, UInt64.lt_iff_toNat_lt] using hr
+  have := h.few
+  rw [UInt64.toNat_add]; simp; omega
+
+theorem mostFrom_spec {m : Mem} (h : Wf m) (r acc : UInt64)
+    (hb : acc.toNat + overRoots m (fun s => 2 ^ levelOf m s - 1) r.toNat < 2 ^ 64) :
+    (mostFrom m h r acc).toNat =
+      acc.toNat + overRoots m (fun s => 2 ^ levelOf m s - 1) r.toNat := by
+  induction r, acc using mostFrom.induct (m := m) (h := h) with
+  | case1 r acc hr ha ih =>
+    have hr' : r.toNat < count m := by simpa [count, UInt64.lt_iff_toNat_lt] using hr
+    have := h.few
+    have e : (r + 1).toNat = r.toNat + 1 := by rw [UInt64.toNat_add]; simp; omega
+    rw [overRoots_step hr'] at hb ⊢
+    have el : (m.get (row r + 1) (by omega)).toNat = levelOf m r.toNat := by
+      rw [Mem.get_eq, ha.2.1]; rfl
+    have hl := (h.room _ hr').level
+    have hp := Nat.two_pow_pos (levelOf m r.toNat)
+    have es : (single (m.get (row r + 1) (by omega)) - 1).toNat =
+        2 ^ levelOf m r.toNat - 1 := by
+      rw [toNat_single_sub_one (by omega), el]
+    have ea : (acc + (single (m.get (row r + 1) (by omega)) - 1)).toNat =
+        acc.toNat + (2 ^ levelOf m r.toNat - 1) := by
+      rw [UInt64.toNat_add, es]; omega
+    rw [mostFrom, dite_eq_left hr, ih (by rw [ea, e]; omega), ea, e]; omega
+  | case2 r acc hr =>
+    have hr' : ¬ r.toNat < count m := by simpa [count, UInt64.lt_iff_toNat_lt] using hr
+    rw [mostFrom, dite_eq_right hr, overRoots_end (by omega)]; rfl
+
+/-- The most blocks that can be divided at one time, however the tree is used.
+
+It only reads, so it has no `@[export]`; `fitsAll` says why. Its C name is
+`cada_tree_most_divided`. -/
+def mostDividedAll (p : @& BlockTree) : UInt64 := mostFrom p.mem p.wf 0 0
 
 /-! ## The splits a list needs -/
 

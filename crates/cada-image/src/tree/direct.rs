@@ -292,6 +292,14 @@ impl<'a> Direct<'a> {
         divided
     }
 
+    /// The most blocks that can ever be divided.
+    #[inline(never)]
+    pub(crate) fn most_divided(&self) -> u64 {
+        (0..self.memory[COUNT] as usize)
+            .map(|r| (1 << self.root(r).level) - 1)
+            .sum()
+    }
+
     /// The first merge that can be made.
     #[inline(never)]
     pub(crate) fn plan_merge(&mut self) -> Option<Step> {

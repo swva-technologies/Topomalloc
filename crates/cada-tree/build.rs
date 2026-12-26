@@ -62,6 +62,12 @@ const CALLS: &[Call] = &[
         rust: "(tree: *const u64) -> u64",
         c: "uint64_t(lean_object *)",
     },
+    Call {
+        name: "most_divided",
+        module: "TreeSplits",
+        rust: "(tree: *const u64) -> u64",
+        c: "uint64_t(lean_object *)",
+    },
 ];
 
 fn main() {
@@ -87,6 +93,7 @@ fn main() {
             ("fits", "lp_Cada_Cada_Core_BlockTree_fitsAll"),
             ("splits", "lp_Cada_Cada_Core_BlockTree_splitsAll"),
             ("divided", "lp_Cada_Cada_Core_BlockTree_dividedAll"),
+            ("most_divided", "lp_Cada_Cada_Core_BlockTree_mostDividedAll"),
         ],
     }
     .link();

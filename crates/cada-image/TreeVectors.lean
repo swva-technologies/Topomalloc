@@ -23,6 +23,7 @@ and then its answer:
 * `5 n` and `n` orders for how many splits it takes to take them all. The answer is a
   status and, when that is 0, the number.
 * `6` for how many blocks are divided. The answer is the number.
+* `7` for the most that can ever be divided. The answer is the number.
 
 The steps are 0 take, 1 split, 2 merge and 3 release. The statuses are those of
 `Cada.Core.BlockTree`. A block to release is always aligned, because the replay
@@ -124,10 +125,12 @@ def listLine (g : Gen) : String × Gen :=
       | .ok n => s!"0 {n}"
       | .error r => s!"{statusOf r}"}", g)
 
-/-- Asks for a merge, and often goes on to make it, or asks how many blocks are divided. -/
+/-- Asks for a merge, and often goes on to make it, or asks how many blocks are divided or
+can be. -/
 def mergeLine (g : Gen) : String × Gen :=
-  let (which, g) := draw g 3
+  let (which, g) := draw g 4
   if which = 0 then (s!"6 {g.tree.nodes}", g)
+  else if which = 1 then (s!"7 {g.tree.config.maxNodes}", g)
   else match nextMerge g.tree with
   | some p => (s!"4 0 {p.offset} {p.order}", { g with next := some (.merge p) })
   | none => ("4 1", g)
