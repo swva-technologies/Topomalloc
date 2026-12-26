@@ -181,6 +181,59 @@ theorem bit_xor_single {x c : UInt64} (hc : c.toNat < 64) (hx : bit x c.toNat = 
   · subst e; simp [hx]
   · simp [e, Ne.symm e]
 
+/-- `x` without its lowest set bit. -/
+@[inline] def dropLowest (x : UInt64) : UInt64 := x &&& (x - 1)
+
+theorem bit_dropLowest {x : UInt64} (hx : x ≠ 0) (b : Nat) :
+    bit (dropLowest x) b = (bit x b && !decide (b = (lowest x).toNat)) := by
+  obtain ⟨-, h2, h3⟩ := lowest_spec hx
+  generalize (lowest x).toNat = c at h2 h3
+  -- `x` is `2 ^ c * (2 * q + 1)`
+  have hp := Nat.two_pow_pos c
+  have low : x.toNat % 2 ^ c = 0 := by
+    refine Nat.eq_of_testBit_eq fun i => ?_
+    rw [Nat.testBit_mod_two_pow, Nat.zero_testBit]
+    by_cases hi : i < c
+    · have := h3 i hi; unfold bit at this; simp [this]
+    · simp [hi]
+  have odd : x.toNat / 2 ^ c % 2 = 1 := by
+    have : bit x c = true := h2
+    unfold bit at this
+    rw [Nat.testBit_eq_decide_div_mod_eq] at this
+    exact of_decide_eq_true this
+  have e1 : x.toNat = 2 ^ (c + 1) * (x.toNat / 2 ^ c / 2) + 2 ^ c := by
+    have h := Nat.div_add_mod x.toNat (2 ^ c)
+    rw [low, Nat.add_zero] at h
+    have h' := Nat.div_add_mod (x.toNat / 2 ^ c) 2
+    rw [odd] at h'
+    conv => lhs; rw [← h, ← h']
+    rw [Nat.pow_succ, Nat.mul_add, Nat.mul_one, Nat.mul_assoc]
+  have e2 : (x - 1).toNat = 2 ^ (c + 1) * (x.toNat / 2 ^ c / 2) + (2 ^ c - 1) := by
+    have : 1 ≤ x.toNat := by omega
+    rw [UInt64.toNat_sub_of_le _ _ (by rw [UInt64.le_iff_toNat_le]; simpa using this)]
+    simp only [UInt64.reduceToNat]; omega
+  have p1 : 2 ^ c < 2 ^ (c + 1) := by rw [Nat.pow_succ]; omega
+  have t1 : bit x b = if b < c + 1 then (2 ^ c).testBit b
+      else (x.toNat / 2 ^ c / 2).testBit (b - (c + 1)) := by
+    unfold bit
+    conv => lhs; rw [e1]
+    exact Nat.testBit_two_pow_mul_add _ p1 _
+  have t2 : bit (x - 1) b = if b < c + 1 then (2 ^ c - 1).testBit b
+      else (x.toNat / 2 ^ c / 2).testBit (b - (c + 1)) := by
+    unfold bit
+    rw [e2]
+    exact Nat.testBit_two_pow_mul_add _ (by omega) _
+  have t : bit (dropLowest x) b = (bit x b && bit (x - 1) b) := by
+    simp [dropLowest, bit, UInt64.toNat_and, Nat.testBit_and]
+  rw [t, t1, t2]
+  by_cases hb : b < c + 1
+  · simp only [hb, ite_true, Nat.testBit_two_pow, Nat.testBit_two_pow_sub_one]
+    by_cases e : b = c
+    · subst e; simp
+    · simp [e, Ne.symm e]
+  · simp only [hb, ite_false, Bool.and_self]
+    simp [show ¬ b = c by omega]
+
 /-- Setting a bit. -/
 theorem bit_or_single {x c : UInt64} (hc : c.toNat < 64) (b : Nat) :
     bit (x ||| single c) b = (bit x b || decide (b = c.toNat)) := by

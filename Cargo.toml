@@ -8,7 +8,7 @@ resolver = "2"
 members = ["crates/cada-pool", "crates/cada-tree", "crates/cada-heap", "crates/cada-image", "tools/size-class-gen", "xtask"]
 
 [workspace.package]
-version = "0.12.0"
+version = "0.13.0"
 edition = "2021"
 rust-version = "1.94"
 repository = "https://github.com/swva-technologies/cada"

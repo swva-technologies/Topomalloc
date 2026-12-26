@@ -373,6 +373,11 @@ example {s₁ s₂ : State} {h h' : Handle} {l : Nat} (hk : s.kind = .tagged l) 
     (reqs : List Request) (e' : take (run s₁ reqs) = .ok (h', s₂)) : h ≠ h' :=
   handles_never_repeat hk e reqs e'
 
+-- Giving back several slots in one call does what giving back each by its handle does, one
+-- call at a time, and answers how many of those calls would be accepted.
+example (hs : List Handle) : (releaseEach s hs).2 = run s (hs.map .releaseHandle) ∧
+    (releaseEach s hs).1 = releases s (hs.map .releaseHandle) := releaseEach_eq hs s
+
 -- Giving everything back leaves no slot held and touches none that was not. It ends
 -- every handle issued before, for ever, which is how a pool starts again safely.
 example : (releaseAll s).kind = s.kind ∧ (releaseAll s).capacity = s.capacity ∧
@@ -454,8 +459,17 @@ example (h : UInt64) : Pool.exec p.state (.resolve (.decode h.toNat)) =
     ((resolve p h).state, (resolve p h).resolveReply) := resolve_eq p h
 example (h : UInt64) : Pool.exec p.state (.releaseHandle (.decode h.toNat)) =
     ((releaseHandle p h).state, (releaseHandle p h).releaseHandleReply) := releaseHandle_eq p h
+example (n : UInt64) : Pool.exec p.state (.releaseMany (p.written (min n.toNat p.limit))) =
+    ((releaseMany p n).state, (releaseMany p n).releaseManyReply) := releaseMany_eq p n
 example : Pool.exec p.state .releaseAll = ((releaseAll p).state, (releaseAll p).releaseAllReply) :=
   releaseAll_eq p
+
+-- The caller writes the handles for `releaseMany` itself, and that disturbs nothing: the
+-- slots that come back are those of the handles it wrote, up to the batch limit.
+example (hs : List UInt64) :
+    Pool.exec p.state (.releaseMany ((hs.take p.limit).map fun h => .decode h.toNat)) =
+      let q := releaseMany (p.write 0 hs) (UInt64.ofNat (min hs.length p.limit))
+      (q.state, q.releaseManyReply) := write_releaseMany_eq p hs
 
 -- So does any sequence of them.
 example (cs : List Call) :

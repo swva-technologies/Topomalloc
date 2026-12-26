@@ -12,6 +12,7 @@ use core::hint::black_box;
 use core::panic::PanicInfo;
 
 use cada_heap::{Class, Config, Span};
+use cada_pool::Handle;
 use cada_tree::{Extent, Step};
 
 use crate::vectors::Failure;
@@ -88,7 +89,7 @@ extern "C" fn run() -> ! {
     // SAFETY: `run` is entered once and makes the only reference to the arena.
     let memory = unsafe { &mut *ARENA.0.get() };
     let mut out = Console;
-    let pool = report("pool", [BUDGET; 8], &mut out, || {
+    let pool = report("pool", [BUDGET; 10], &mut out, || {
         let calls = pool::replay::replay::<pool::replay::Linked>(memory)?;
         pool::replay::replay::<pool::replay::Written>(memory)?;
         let costs = [
@@ -171,7 +172,7 @@ fn report<const N: usize>(
 
 /// Measures each call on a pool with its low half taken, so that a take passes
 /// through every level of the index.
-fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<8>> {
+fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<10>> {
     use pool::replay::Subject;
     let mut pool = M::start(memory, CAPACITY, BATCH, (0, (1 << 48) - 1))?;
     for _ in 0..CAPACITY / 2 {
@@ -206,15 +207,33 @@ fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<8>> 
     let start = retired();
     pool.release_all();
     let all = (retired() - start) * CALLS / u64::from(CAPACITY);
+    drop(pool);
+    // A pool of one middle word.
+    let mut pool = M::start(memory, 4096, BATCH, (0, (1 << 48) - 1))?;
+    let small = count(&mut handles, |h| *h = pool.take().unwrap_or(u64::MAX));
+    good &= !handles.contains(&u64::MAX);
+    let mut batch = [Handle::from_raw(0); BATCH as usize];
+    let mut words = batch.iter_mut();
+    pool.take_many(BATCH, &mut |h| {
+        if let Some(word) = words.next() {
+            *word = Handle::from_raw(h);
+        }
+    })?;
+    let start = retired();
+    let back = pool.release_many(&batch);
+    let back_many = (retired() - start) * CALLS;
+    good &= back == BATCH as usize;
     if !good || !none || given != CALLS / 10 * u64::from(BATCH) + CALLS / 100 * 16 {
         return None;
     }
     Some([
         ("take", take.saturating_sub(empty)),
+        ("take, from 4,096 slots", small.saturating_sub(empty)),
         ("resolve", resolve.saturating_sub(empty)),
         ("release", release.saturating_sub(empty)),
         ("release, refused as stale", stale.saturating_sub(empty)),
         ("take_many, for 32 slots", many),
+        ("release_many, for 32 slots", back_many),
         ("take_run, for 16 slots", run),
         ("take_run, refused, for each group of 64", group),
         ("release_all, for each slot of the pool", all),

@@ -228,6 +228,15 @@ def releaseHandle (s : State) (h : Handle) : Except Refusal State :=
   | .ok i => release s i
   | .error r => .error r
 
+/-- Gives back each slot that these handles name, in turn. A handle that is not current is
+passed over. The number is how many slots came back. -/
+def releaseEach (s : State) : List Handle → Nat × State
+  | [] => (0, s)
+  | h :: hs =>
+    match releaseHandle s h with
+    | .error _ => releaseEach s hs
+    | .ok s' => let r := releaseEach s' hs; (r.1 + 1, r.2)
+
 /-- What a slot becomes when whoever holds it loses it. -/
 def Slot.ended (kind : Kind) : Slot → Slot
   | .live g => kind.next g
@@ -255,6 +264,8 @@ inductive Request where
   | resolve (h : Handle)
   /-- Give a slot back by handle. -/
   | releaseHandle (h : Handle)
+  /-- Give back the slots that several handles name. -/
+  | releaseMany (hs : List Handle)
   /-- Give every held slot back. -/
   | releaseAll
   deriving DecidableEq, Repr
@@ -265,6 +276,8 @@ inductive Reply where
   | taken (hs : List Handle)
   /-- The slot named. -/
   | slot (index : Nat)
+  /-- How many slots came back. -/
+  | released (n : Nat)
   /-- Done. -/
   | done
   /-- Refused. -/
@@ -297,6 +310,7 @@ def exec (s : State) : Request → State × Reply
     match releaseHandle s h with
     | .ok s' => (s', .done)
     | .error r => (s, .refused r)
+  | .releaseMany hs => ((releaseEach s hs).2, .released (releaseEach s hs).1)
   | .releaseAll => (releaseAll s, .done)
 
 /-- Any sequence of calls. -/
@@ -305,6 +319,7 @@ def run (s : State) (reqs : List Request) : State := reqs.foldl (fun s r => (exe
 /-- Number of slots that one call gives back. -/
 def released (s : State) : Request → Nat
   | .releaseAll => s.liveCount
+  | .releaseMany hs => (releaseEach s hs).1
   | r => if (exec s r).2 = .done then 1 else 0
 
 /-- Number of slots given back in a run. -/

@@ -22,13 +22,13 @@ const CALLS: &[Call] = &[
     },
     Call {
         name: "take",
-        module: "Pool",
+        module: "PoolTake",
         rust: "(pool: *mut u64) -> *mut u64",
         c: "lean_object *(lean_object *)",
     },
     Call {
         name: "take_many",
-        module: "Pool",
+        module: "PoolTake",
         rust: "(pool: *mut u64, most: u64) -> *mut u64",
         c: "lean_object *(lean_object *, uint64_t)",
     },
@@ -51,6 +51,12 @@ const CALLS: &[Call] = &[
         c: "lean_object *(lean_object *, uint64_t)",
     },
     Call {
+        name: "release_many",
+        module: "PoolGive",
+        rust: "(pool: *mut u64, handles: u64) -> *mut u64",
+        c: "lean_object *(lean_object *, uint64_t)",
+    },
+    Call {
         name: "release_all",
         module: "PoolEnd",
         rust: "(pool: *mut u64) -> *mut u64",
@@ -66,6 +72,8 @@ fn main() {
             "Index",
             "IndexUpdate",
             "Pool",
+            "PoolTake",
+            "PoolGive",
             "PoolStart",
             "PoolEnd",
             "PoolRun",
