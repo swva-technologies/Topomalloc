@@ -512,6 +512,17 @@ example (h : UInt64) : Pool.exec p.state (.reuse (.decode h.toNat)) =
     ((reuse p h).state, (reuse p h).reuseReply) := reuse_eq p h
 example (i : UInt64) : Pool.exec p.state (.nextUsed i.toNat) =
     ((nextUsed p i).state, (nextUsed p i).nextUsedReply) := nextUsed_eq p i
+
+-- The compiled `nextUsed` skips groups of 64 slots, and still finds the first slot from `i`
+-- on that is held or closed, or says that there is none, for every pool and every `i`.
+example (i : UInt64) : (nextUsed p i).state = p.state ∧
+    match (nextUsed p i).nextUsedReply with
+    | .held h => i.toNat ≤ h.index ∧ p.state.Holds h ∧
+        ∀ j, i.toNat ≤ j → j < h.index → ¬ p.state.Used j
+    | .closed h => i.toNat ≤ h.index ∧ p.state.Closed h ∧
+        ∀ j, i.toNat ≤ j → j < h.index → ¬ p.state.Used j
+    | .none => ∀ j, i.toNat ≤ j → ¬ p.state.Used j
+    | _ => False := nextUsed_first p i
 example : Pool.exec p.state .releaseAll = ((releaseAll p).state, (releaseAll p).releaseAllReply) :=
   releaseAll_eq p
 

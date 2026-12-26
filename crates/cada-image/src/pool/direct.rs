@@ -285,11 +285,39 @@ impl<'a> Direct<'a> {
     /// handle.
     #[inline(never)]
     pub(crate) fn next_used(&self, from: usize) -> Option<(bool, u64)> {
-        (from..self.capacity).find_map(|i| {
-            let word = self.memory[SLOTS + i];
-            let closed = word >= CLOSED;
-            (closed || word & 1 != 0).then_some((closed, ((word >> 1) << 16) | i as u64))
-        })
+        if from >= self.capacity {
+            return None;
+        }
+        if let Some(used) = self.used(from) {
+            return Some(used);
+        }
+        let mut j = from / 64;
+        let mut out = !self.memory[self.leaves() + j] & (u64::MAX << (from % 64));
+        loop {
+            while out != 0 {
+                let i = j * 64 + lowest(out);
+                if i >= self.capacity {
+                    return None;
+                }
+                if let Some(used) = self.used(i) {
+                    return Some(used);
+                }
+                out &= out - 1;
+            }
+            j += 1;
+            if j * 64 >= self.capacity {
+                return None;
+            }
+            out = !self.memory[self.leaves() + j];
+        }
+    }
+
+    /// What [`Self::next_used`] says of slot `i`, if it is held or closed.
+    #[inline]
+    fn used(&self, i: usize) -> Option<(bool, u64)> {
+        let word = self.memory[SLOTS + i];
+        let closed = word >= CLOSED;
+        (closed || word & 1 != 0).then_some((closed, ((word >> 1) << 16) | i as u64))
     }
 
     /// Gives back slot `i`, which is held.

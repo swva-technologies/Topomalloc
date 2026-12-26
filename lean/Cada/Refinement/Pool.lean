@@ -900,101 +900,280 @@ def Pool.nextUsedReply (p : Pool) : Reply :=
   if p.lastStatus = 0 then .held (.decode p.lastAnswer)
   else if p.lastStatus = 4 then .closed (.decode p.lastAnswer) else .none
 
-theorem usedFrom_eq (p : Pool) (c i : UInt64) (hc : c.toNat = cap p.mem) :
-    (usedFrom p c i hc).state = p.state ∧ (usedFrom p c i hc).limit = p.limit ∧
-      (usedFrom p c i hc).nextUsedReply =
-        Cada.Pool.usedFrom p.state i.toNat (cap p.mem - i.toNat) := by
-  have get : ∀ i : UInt64, i.toNat < cap p.mem →
-      p.state.slots[i.toNat]? = some (slotOf (p.mem.read (21 + i.toNat))) := fun i hi =>
-    (getElem?_stateOf p.mem i.toNat).trans (ite_eq_left hi)
-  have word : ∀ i : UInt64, i.toNat < cap p.mem → ∀ g,
-      (p.mem.read (21 + i.toNat)).toNat / 2 % 2 ^ 48 = g →
-      Handle.decode (((p.mem.read (21 + i.toNat) >>> (1 : UInt64)) <<< (16 : UInt64)) + i).toNat =
-        ⟨i.toNat, g⟩ := by
-    intro i hi g hg
-    have := p.wf.index.le
-    have e : ((p.mem.read (21 + i.toNat) >>> (1 : UInt64)) <<< (16 : UInt64)).toNat =
-        g * 65536 := by
-      simp [Nat.shiftLeft_eq, Nat.shiftRight_eq_div_pow]; omega
-    rw [UInt64.toNat_add, e, Nat.mod_eq_of_lt (by omega)]
-    exact decode_handle (by omega)
-  have step : ∀ i : UInt64, i.toNat < cap p.mem →
-      Cada.Pool.usedFrom p.state i.toNat (cap p.mem - i.toNat) =
-        ((slotOf (p.mem.read (21 + i.toNat))).used i.toNat).getD
-          (Cada.Pool.usedFrom p.state (i.toNat + 1) (cap p.mem - (i.toNat + 1))) := by
-    intro i hi
-    rw [show cap p.mem - i.toNat = cap p.mem - (i.toNat + 1) + 1 by omega, Cada.Pool.usedFrom,
-      get i hi]
-    rfl
-  have odd : ∀ s : UInt64, s &&& 1 ≠ 0 ↔ s.toNat % 2 = 1 := fun s => by
+/-- What the specification finds from slot `i` on. -/
+def Pool.usedSpec (p : Pool) (i : Nat) : Reply :=
+  Cada.Pool.usedFrom p.state i (cap p.mem - i)
+
+/-- The specification looks at slot `i` first. -/
+theorem usedSpec_step (p : Pool) {i : Nat} (hi : i < cap p.mem) :
+    p.usedSpec i = ((slotOf (p.mem.read (21 + i))).used i).getD (p.usedSpec (i + 1)) := by
+  unfold Pool.usedSpec
+  rw [show cap p.mem - i = cap p.mem - (i + 1) + 1 by omega, Cada.Pool.usedFrom,
+    show p.state.slots[i]? = some (slotOf (p.mem.read (21 + i))) from
+      (getElem?_stateOf p.mem i).trans (ite_eq_left hi)]
+  rfl
+
+/-- It passes over slots that are neither held nor closed. -/
+theorem usedSpec_pass (p : Pool) {k : Nat} : ∀ n i : Nat, i + n = k →
+    (∀ x, i ≤ x → x < k → x < cap p.mem → (slotOf (p.mem.read (21 + x))).used x = none) →
+    p.usedSpec i = p.usedSpec k := by
+  intro n
+  induction n with
+  | zero => rintro i rfl _; rfl
+  | succ n ih =>
+    intro i e h
+    by_cases hi : i < cap p.mem
+    · rw [usedSpec_step p hi, h i (Nat.le_refl _) (by omega) hi]
+      exact ih (i + 1) (by omega) fun x h1 h2 => h x (by omega) h2
+    · unfold Pool.usedSpec
+      rw [show cap p.mem - i = 0 by omega, show cap p.mem - k = 0 by omega]
+      rfl
+
+theorem usedSpec_end (p : Pool) {i : Nat} (hi : cap p.mem ≤ i) : p.usedSpec i = .none := by
+  unfold Pool.usedSpec; rw [show cap p.mem - i = 0 by omega]; rfl
+
+/-- What a search leaves behind: the pool as it was, and the answer found. -/
+structure Found (p q : Pool) (r : Reply) : Prop where
+  /-- Nothing changed. -/
+  state : q.state = p.state
+  /-- Not the batch limit either. -/
+  limit : q.limit = p.limit
+  /-- The answer. -/
+  reply : q.nextUsedReply = r
+
+theorem found_none (p : Pool) : Found p (p.status 1) .none :=
+  ⟨by simp, by simp, by simp [Pool.nextUsedReply]⟩
+
+/-- `report` answers with the slot if it is held or closed, as the specification does. -/
+theorem report_found {p other : Pool} {i : UInt64} (hi : i.toNat < cap p.mem)
+    {s : UInt64} (hs : s = p.mem.read (21 + i.toNat))
+    (ho : ¬ Out s → (slotOf (p.mem.read (21 + i.toNat))).used i.toNat = none →
+      Found p other (p.usedSpec i.toNat)) :
+    Found p (if Out s then report p s i else other) (p.usedSpec i.toNat) := by
+  subst hs
+  have k := p.wf.slot _ hi
+  have st := usedSpec_step p hi
+  have hle := p.wf.index.le
+  have g := lastGen_lt p.mem
+  generalize p.mem.read (21 + i.toNat) = s at k st ho ⊢
+  unfold WordOk at k
+  have odd : s &&& 1 ≠ 0 ↔ s.toNat % 2 = 1 := by
     have k : s.toNat &&& 1 = s.toNat % 2 := Nat.and_one_is_mod _
     rw [ne_eq, ← UInt64.toNat_inj, UInt64.toNat_and]
     simp only [UInt64.reduceToNat, k]; omega
-  induction i using usedFrom.induct (p := p) (c := c) (hc := hc) with
-  | case1 i h hi ha s h1 =>
-    have e : s = p.mem.read (21 + i.toNat) := by simp only [s, Mem.get_eq, (p.wf.slot_addr hi).1]
-    have o := (odd s).mp h1
-    have k := p.wf.slot _ hi
-    have g := lastGen_lt p.mem
-    rw [e] at o
-    unfold WordOk at k
-    rw [usedFrom, dite_eq_left h, ite_eq_left h1, step i hi]
+  have word : ∀ g, s.toNat / 2 % 2 ^ 48 = g →
+      Handle.decode (((s >>> (1 : UInt64)) <<< (16 : UInt64)) + i).toNat = ⟨i.toNat, g⟩ := by
+    intro g hg
+    have e : ((s >>> (1 : UInt64)) <<< (16 : UInt64)).toNat = g * 65536 := by
+      simp [Nat.shiftLeft_eq, Nat.shiftRight_eq_div_pow]; omega
+    rw [UInt64.toNat_add, e, Nat.mod_eq_of_lt (by omega)]
+    exact decode_handle (by omega)
+  unfold report
+  simp only
+  by_cases h1 : s &&& 1 ≠ 0
+  · have o := odd.mp h1
+    rw [ite_eq_left (.inl h1), ite_eq_left h1, st, slotOf_live.mpr (show s.toNat = 2 * (s.toNat / 2) + 1 by omega)]
     refine ⟨by simp, by simp, ?_⟩
-    rw [slotOf_live.mpr (show _ = 2 * ((p.mem.read (21 + i.toNat)).toNat / 2) + 1 by omega)]
     simp only [Pool.nextUsedReply, lastStatus_status, lastAnswer_status, lastAnswer_answer,
       UInt64.toNat_zero, ite_true, Slot.used, Option.getD_some]
-    exact congrArg Reply.held ((congrArg (fun x : UInt64 => Handle.decode
-      (((x >>> (1 : UInt64)) <<< (16 : UInt64)) + i).toNat) e).trans (word i hi _ (by omega)))
-  | case2 i h hi ha s h1 h2 =>
-    have e : s = p.mem.read (21 + i.toNat) := by simp only [s, Mem.get_eq, (p.wf.slot_addr hi).1]
-    have o := mt (odd s).mpr h1
-    have h2' : 2 ^ 50 ≤ s.toNat := h2
-    have k := p.wf.slot _ hi
-    have g := lastGen_lt p.mem
-    rw [e] at o h2'
-    unfold WordOk at k
-    rw [usedFrom, dite_eq_left h, ite_eq_right h1, ite_eq_left h2, step i hi]
-    refine ⟨by simp, by simp, ?_⟩
-    have sl : slotOf (p.mem.read (21 + i.toNat)) =
-        .closed (((p.mem.read (21 + i.toNat)).toNat - 2 ^ 50) / 2) := by
-      unfold slotOf
-      rw [ite_eq_right o, ite_eq_right (by omega), ite_eq_right (by omega)]
-    have s4 : (4 : UInt64).toNat = 4 := rfl
-    rw [sl]
-    simp only [Pool.nextUsedReply, lastStatus_status, lastAnswer_status, lastAnswer_answer,
-      s4, Slot.used, Option.getD_some, ite_true, show ¬ (4 = 0) by decide, ite_false]
-    exact congrArg Reply.closed ((congrArg (fun x : UInt64 => Handle.decode
-      (((x >>> (1 : UInt64)) <<< (16 : UInt64)) + i).toNat) e).trans (word i hi _ (by omega)))
-  | case3 i h hi ha s h1 h2 ih =>
-    have e : s = p.mem.read (21 + i.toNat) := by simp only [s, Mem.get_eq, (p.wf.slot_addr hi).1]
-    have o := mt (odd s).mpr h1
-    have h2' : ¬ 2 ^ 50 ≤ s.toNat := h2
-    rw [e] at o h2'
-    have e1 : (i + 1).toNat = i.toNat + 1 := by
-      have := c.toNat_lt; have h : i.toNat < c.toNat := h
-      rw [UInt64.toNat_add]; simp; omega
-    have sl : (slotOf (p.mem.read (21 + i.toNat))).used i.toNat = none := by
+    exact congrArg Reply.held (word _ (by omega))
+  · have o := mt odd.mpr h1
+    by_cases h2 : 0x4000000000000 ≤ s
+    · have h2' : 2 ^ 50 ≤ s.toNat := h2
+      have sl : slotOf s = .closed ((s.toNat - 2 ^ 50) / 2) := by
+        unfold slotOf
+        rw [ite_eq_right o, ite_eq_right (by omega), ite_eq_right (by omega)]
+      have s4 : (4 : UInt64).toNat = 4 := rfl
+      rw [ite_eq_left (.inr h2), ite_eq_right h1, st, sl]
+      refine ⟨by simp, by simp, ?_⟩
+      simp only [Pool.nextUsedReply, lastStatus_status, lastAnswer_status, lastAnswer_answer,
+        s4, Slot.used, Option.getD_some, ite_true, show ¬ (4 = 0) by decide, ite_false]
+      exact congrArg Reply.closed (word _ (by omega))
+    · have h2' : ¬ 2 ^ 50 ≤ s.toNat := h2
+      rw [ite_eq_right fun h => h.elim h1 h2]
+      refine ho (fun h => h.elim h1 h2) ?_
       unfold slotOf
       rw [ite_eq_right o]
       split
       · rfl
       · rw [ite_eq_left (by omega)]; rfl
-    rw [usedFrom, dite_eq_left h, ite_eq_right h1, ite_eq_right h2, step i hi, sl]
-    rw [e1] at ih
-    exact ih
-  | case4 i h =>
+
+/-- A free slot is neither held nor closed. -/
+theorem used_of_free {w : UInt64} (h : freeWord w = true) (i : Nat) : (slotOf w).used i = none := by
+  have h : w.toNat % 2 = 0 ∧ w.toNat < 2 ^ 49 := by simpa [freeWord] using h
+  unfold slotOf
+  rw [ite_eq_right (by omega), ite_eq_left (by omega)]; rfl
+
+theorem bit_flip (x : UInt64) {b : Nat} (hb : b < 64) : bit (flip x) b = !bit x b := by
+  unfold bit flip
+  rw [UInt64.toNat_xor, Nat.testBit_xor,
+    show (0xffffffffffffffff : UInt64).toNat = 2 ^ 64 - 1 from rfl, Nat.testBit_two_pow_sub_one]
+  simp [hb]
+
+/-- The bits from `s` on. -/
+theorem bit_from {s : UInt64} (hs : s.toNat < 64) {b : Nat} (hb : b < 64) :
+    bit ((0xffffffffffffffff : UInt64) <<< s) b = decide (s.toNat ≤ b) := by
+  unfold bit
+  rw [UInt64.toNat_shiftLeft, Nat.mod_eq_of_lt hs, Nat.testBit_mod_two_pow, Nat.testBit_shiftLeft,
+    show (0xffffffffffffffff : UInt64).toNat = 2 ^ 64 - 1 from rfl, Nat.testBit_two_pow_sub_one]
+  by_cases h : s.toNat ≤ b
+  · simp [h, hb]; omega
+  · simp [h]
+
+/-- A slot of group `j` whose bit is not set in its flipped leaf word is free. -/
+theorem free_of_bit (p : Pool) {j x : Nat} (hx : x < cap p.mem) (hj : x / 64 = j)
+    (hb : bit (flip (p.mem.read (21 + cap p.mem + j))) (x % 64) = false) :
+    freeWord (p.mem.read (21 + x)) = true := by
+  subst hj
+  have := p.wf.index.leaf (x / 64) (by unfold wordsFor; omega) (x % 64) (by omega)
+  rw [bit_flip _ (by omega), Bool.not_eq_false', this,
+    show 64 * (x / 64) + x % 64 = x by omega] at hb
+  simpa [hx] using hb
+
+theorem leaf_get (p : Pool) {c j : UInt64} (hc : c.toNat = cap p.mem)
+    (hj : 64 * j.toNat < cap p.mem) (h : (21 + c + j).toNat < p.mem.size) :
+    p.mem.get (21 + c + j) h = p.mem.read (21 + cap p.mem + j.toNat) := by
+  rw [Mem.get_eq, (p.wf.leaf_addr hc hj).1]
+
+/-- The specification passes over the slots below the lowest one that is left to look at. -/
+theorem usedSpec_low (p : Pool) {j out : UInt64} (h0 : out ≠ 0) (hj : j.toNat ≤ 1024) {a : Nat}
+    (low : ∀ b, bit out b = true → a ≤ 64 * j.toNat + b)
+    (clean : ∀ x < cap p.mem, a ≤ x → x / 64 ≤ j.toNat →
+      (x / 64 = j.toNat → bit out (x % 64) = false) →
+      (slotOf (p.mem.read (21 + x))).used x = none) :
+    p.usedSpec a = p.usedSpec ((j <<< (6 : UInt64)) + lowest out).toNat := by
+  obtain ⟨l1, l2, l3⟩ := lowest_spec h0
+  have ei := toNat_join hj l1
+  have la := low _ l2
+  exact usedSpec_pass p (((j <<< (6 : UInt64)) + lowest out).toNat - a) a (by omega)
+    fun x h1 h2 h3 => clean x h3 h1 (by omega) fun _ => l3 _ (by omega)
+
+/-- `scanUsed` finds what the specification finds from slot `a` on, if the slots of `out`
+are the only ones from `a` to the end of group `j` that can be held or closed. -/
+theorem scanUsed_found (p : Pool) (c j out : UInt64) (hc : c.toNat = cap p.mem)
+    (hj : 64 * j.toNat < cap p.mem) (a : Nat) (ha : a / 64 ≤ j.toNat)
+    (low : ∀ b, bit out b = true → a ≤ 64 * j.toNat + b)
+    (clean : ∀ x < cap p.mem, a ≤ x → x / 64 ≤ j.toNat →
+      (x / 64 = j.toNat → bit out (x % 64) = false) →
+      (slotOf (p.mem.read (21 + x))).used x = none) :
+    Found p (scanUsed p c j out hc hj) (p.usedSpec a) := by
+  have hle := p.wf.index.le
+  induction j, out, hj using scanUsed.induct (p := p) (c := c) (hc := hc) with
+  | case1 j out hj _ h0 i h hi hi' s hu =>
+    have ps := usedSpec_low p h0 (by omega) low clean
+    rw [scanUsed, dite_eq_left h0]
+    simp only
+    rw [dite_eq_left h, ps]
+    exact report_found hi (by rw [Mem.get_eq, (p.wf.slot_addr hi).1]) fun hn => absurd hu hn
+  | case2 j out hj _ h0 i h hi hi' s hu ih =>
+    obtain ⟨l1, l2, l3⟩ := lowest_spec h0
+    have ei : i.toNat = 64 * j.toNat + (lowest out).toNat := toNat_join (by omega) l1
+    have ps := usedSpec_low p h0 (by omega) low clean
+    rw [scanUsed, dite_eq_left h0]
+    simp only
+    rw [dite_eq_left h, ps]
+    refine report_found hi (by rw [Mem.get_eq, (p.wf.slot_addr hi).1]) fun _ hn => ?_
+    rw [← ps]
+    refine ih ha (fun b hb => ?_) fun x h1 h2 h3 h4 => ?_
+    · rw [bit_dropLowest h0, Bool.and_eq_true] at hb
+      exact low b hb.1
+    · by_cases c1 : x = i.toNat
+      · rw [c1]; exact hn
+      · refine clean x h1 h2 h3 fun h5 => ?_
+        have h4 := h4 h5
+        rw [bit_dropLowest h0, decide_eq_false (by omega)] at h4
+        simpa using h4
+  | case3 j out hj _ h0 i h =>
+    obtain ⟨l1, l2, l3⟩ := lowest_spec h0
+    have ei : i.toNat = 64 * j.toNat + (lowest out).toNat := toNat_join (by omega) l1
     have h' : ¬ i.toNat < c.toNat := h
-    rw [usedFrom, dite_eq_right h, show cap p.mem - i.toNat = 0 by omega]
-    simp [Pool.nextUsedReply, Cada.Pool.usedFrom]
+    rw [scanUsed, dite_eq_left h0]
+    simp only
+    rw [dite_eq_right h]
+    by_cases ca : a ≤ cap p.mem
+    · rw [usedSpec_pass p (k := cap p.mem) (cap p.mem - a) a (by omega) fun x h1 h2 h3 =>
+        clean x h3 h1 (by omega) fun _ => l3 _ (by omega), usedSpec_end p (Nat.le_refl _)]
+      exact found_none p
+    · rw [usedSpec_end p (by omega)]; exact found_none p
+  | case4 j out hj _ h0 k e h hk hk' ih =>
+    have z : ∀ b, bit out b = false := fun b => by
+      rw [show out = 0 from Decidable.not_not.mp h0]; simp [bit]
+    rw [scanUsed, dite_eq_right h0]
+    simp only
+    rw [dite_eq_left h]
+    refine ih (by omega) (fun b _ => by omega) fun x h1 h2 h3 h4 => ?_
+    by_cases c1 : x / 64 ≤ j.toNat
+    · exact clean x h1 h2 c1 fun _ => z _
+    · have h4 := h4 (by omega)
+      rw [leaf_get p hc hk] at h4
+      exact used_of_free (free_of_bit p h1 (by omega) h4) x
+  | case5 j out hj _ h0 k e h =>
+    have z : ∀ b, bit out b = false := fun b => by
+      rw [show out = 0 from Decidable.not_not.mp h0]; simp [bit]
+    have h' : ¬ 64 * k.toNat < c.toNat := by
+      rw [← toNat_shl6 (by omega)]; exact h
+    rw [scanUsed, dite_eq_right h0]
+    simp only
+    rw [dite_eq_right h]
+    by_cases ca : a ≤ cap p.mem
+    · rw [usedSpec_pass p (k := cap p.mem) (cap p.mem - a) a (by omega) fun x h1 h2 h3 =>
+        clean x h3 h1 (by omega) fun _ => z _, usedSpec_end p (Nat.le_refl _)]
+      exact found_none p
+    · rw [usedSpec_end p (by omega)]; exact found_none p
+
+theorem nextUsed_found (p : Pool) (start : UInt64) :
+    Found p (nextUsed p start) (p.usedSpec start.toNat) := by
+  have hs := p.wf.index.size_gt
+  have hc : (p.mem.get 2 (by simp; omega)).toNat = cap p.mem := by simp [cap]
+  unfold nextUsed
+  simp only
+  split
+  next h =>
+    have hi : start.toNat < cap p.mem := by rw [← hc]; exact h
+    have e6 := toNat_shift6 start
+    have e63 : (start &&& 63).toNat = start.toNat % 64 := by
+      rw [UInt64.toNat_and]; exact Nat.and_two_pow_sub_one_eq_mod _ 6
+    refine report_found hi (by rw [Mem.get_eq, (p.wf.slot_addr hi).1]) fun _ hn => ?_
+    have hj : 64 * (start >>> (6 : UInt64)).toNat < cap p.mem := by omega
+    simp only [leaf_get p hc hj, e6]
+    refine scanUsed_found p _ _ _ hc _ start.toNat (by omega) (fun b hb => ?_)
+      fun x hx h1 h2 h3 => ?_
+    · have hb64 := bit_lt hb
+      rw [bit_and, bit_from (by omega) hb64, Bool.and_eq_true, decide_eq_true_eq] at hb
+      omega
+    · have h3 := h3 (by omega)
+      rw [bit_and, bit_from (by omega) (by omega),
+        decide_eq_true (show (start &&& 63).toNat ≤ x % 64 by omega), Bool.and_true] at h3
+      exact used_of_free (free_of_bit p hx (by omega) h3) x
+  next h =>
+    have hi : ¬ start.toNat < cap p.mem := by rw [← hc]; exact h
+    rw [usedSpec_end p (by omega)]
+    exact found_none p
 
 theorem nextUsed_eq (p : Pool) (start : UInt64) :
     Cada.Pool.exec p.state (.nextUsed start.toNat) =
       ((nextUsed p start).state, (nextUsed p start).nextUsedReply) := by
-  have k := usedFrom_eq p (p.mem.get 2 (by have := p.wf.index.size_gt; simp; omega)) start
-    (by simp [cap])
+  have k := nextUsed_found p start
   have hl : p.state.capacity = cap p.mem := by simp [State.capacity, Pool.state, stateOf]
   simp only [Cada.Pool.exec, Cada.Pool.nextUsed, hl]
-  exact Prod.ext k.1.symm k.2.2.symm
+  exact Prod.ext k.state.symm k.reply.symm
+
+/-- **The compiled `nextUsed` finds the first slot that is out**, at or after `start`, and
+says under which handle, or that there is none. It changes nothing. This is for every pool
+and every `start`, also one past the end. -/
+theorem nextUsed_first (p : Pool) (start : UInt64) :
+    (nextUsed p start).state = p.state ∧
+      match (nextUsed p start).nextUsedReply with
+      | .held h => start.toNat ≤ h.index ∧ p.state.Holds h ∧
+          ∀ j, start.toNat ≤ j → j < h.index → ¬ p.state.Used j
+      | .closed h => start.toNat ≤ h.index ∧ p.state.Closed h ∧
+          ∀ j, start.toNat ≤ j → j < h.index → ¬ p.state.Used j
+      | .none => ∀ j, start.toNat ≤ j → ¬ p.state.Used j
+      | _ => False := by
+  have k := nextUsed_eq p start
+  simp only [Cada.Pool.exec, Prod.mk.injEq] at k
+  rw [← k.1, ← k.2]
+  exact ⟨rfl, Cada.Pool.nextUsed_spec p.state start.toNat⟩
 
 /-- The first `n` handles in the batch's words. -/
 def Pool.written (p : Pool) (n : Nat) : List Handle :=
@@ -1384,7 +1563,7 @@ theorem limit_run (p : Pool) (c : Call) : (c.run p).limit = p.limit := by
           (reopen_mark p.wf h hi h2 hd).frame 3 (.inl (by omega))]
       next => simp
     next => simp
-  | nextUsed i => exact (usedFrom_eq p _ i _).2.1
+  | nextUsed i => exact (nextUsed_found p i).limit
   | releaseAll =>
     show (releaseAll p).limit = _
     unfold releaseAll

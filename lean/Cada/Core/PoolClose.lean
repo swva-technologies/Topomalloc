@@ -5,7 +5,8 @@ import Cada.Core.Pool
 # Slot pool: giving a slot back in two steps
 
 `close` ends a handle and keeps its slot out of use. `reuse` lets the slot be handed out
-again. `nextUsed` finds the slots that are held or closed.
+again. `nextUsed` finds the slots that are held or closed. It reads the free-slot index, so
+it passes over 64 free slots at a time.
 
 The word of a closed slot is even, so no handle matches it and `releaseAll` passes over it,
 and it is too large for a free one. So no other call has to know that slots can be closed.
@@ -139,27 +140,87 @@ def reuse (p : Pool) (h : UInt64) : Pool :=
     else p.status 2
   else p.status 2
 
-/-- Finds the first slot from `i` on that is held or closed. The answer is its handle, and
-the status says which: 0 held, 4 closed. -/
-def usedFrom (p : Pool) (c i : UInt64) (hc : c.toNat = cap p.mem) : Pool :=
-  if h : i < c then
-    have hi : i.toNat < cap p.mem := by rw [← hc]; exact h
-    have ha := p.wf.slot_addr hi
-    let s := p.mem.get (21 + i) (by omega)
-    let a := ((s >>> (1 : UInt64)) <<< (16 : UInt64)) + i
-    if s &&& 1 ≠ 0 then (p.answer a).status 0
-    else if 0x4000000000000 ≤ s then (p.answer a).status 4
-    else usedFrom p c (i + 1) hc
-  else p.status 1
-termination_by c.toNat - i.toNat
-decreasing_by
-  have := c.toNat_lt
-  rw [UInt64.toNat_add]; simp; omega
+/-- A slot with this word is held or closed. -/
+abbrev Out (s : UInt64) : Prop := s &&& 1 ≠ 0 ∨ 0x4000000000000 ≤ s
 
-/-- Finds the first slot from `start` on that is held or closed. -/
+/-- Answers with slot `i`, whose word is `s` and which is held or closed: its handle, and the
+status says which, 0 held or 4 closed. -/
+@[inline] def report (p : Pool) (s i : UInt64) : Pool :=
+  let q := p.answer (((s >>> (1 : UInt64)) <<< (16 : UInt64)) + i)
+  if s &&& 1 ≠ 0 then q.status 0 else q.status 4
+
+/-- The bits that are not set. -/
+@[inline] def flip (x : UInt64) : UInt64 := x ^^^ 0xffffffffffffffff
+
+theorem toNat_shl6 {j : UInt64} (hj : j.toNat ≤ 1024) :
+    (j <<< (6 : UInt64)).toNat = 64 * j.toNat := by
+  simp [Nat.shiftLeft_eq]; omega
+
+theorem dropLowest_lt {x : UInt64} (hx : x ≠ 0) : (dropLowest x).toNat < x.toNat := by
+  have h0 : x.toNat ≠ 0 := fun e => hx (UInt64.toNat_inj.mp (by simpa using e))
+  have e : (x - 1).toNat = x.toNat - 1 := UInt64.toNat_sub_of_le _ _ (by
+    rw [UInt64.le_iff_toNat_le]; simp; omega)
+  have : (dropLowest x).toNat ≤ (x - 1).toNat := by
+    unfold dropLowest; rw [UInt64.toNat_and]; exact Nat.and_le_right
+  omega
+
+/-- Where the leaf word of a group is. -/
+theorem Wf.leaf_addr {m : Mem} (h : Wf m) {c j : UInt64} (hc : c.toNat = cap m)
+    (hj : 64 * j.toNat < cap m) :
+    (21 + c + j).toNat = 21 + cap m + j.toNat ∧ 21 + cap m + j.toNat < m.size := by
+  have := h.index.le; have := h.index.room; unfold wordsFor at this
+  have e : (21 + c).toNat = 21 + cap m := by rw [toNat_addr (by simp) (by omega), hc]; rfl
+  exact ⟨by rw [toNat_addr (by omega) (by omega), e], by omega⟩
+
+/-- Finds the first slot that is held or closed, from group `j` of 64 on. In that group it
+looks only at the slots in `out`. A slot that is not free is held, closed or retired, and
+its word says which, so this reads one word of the index for each group and one word for
+each retired slot that it passes. -/
+def scanUsed (p : Pool) (c j out : UInt64) (hc : c.toNat = cap p.mem)
+    (hj : 64 * j.toNat < cap p.mem) : Pool :=
+  have hle := p.wf.index.le
+  if h0 : out ≠ 0 then
+    let i := (j <<< (6 : UInt64)) + lowest out
+    if h : i < c then
+      have hi : i.toNat < cap p.mem := by rw [← hc]; exact h
+      have ha := p.wf.slot_addr hi
+      let s := p.mem.get (21 + i) (by omega)
+      if Out s then report p s i else scanUsed p c j (dropLowest out) hc hj
+    else p.status 1
+  else
+    let k := j + 1
+    have e : k.toNat = j.toNat + 1 := by rw [UInt64.toNat_add]; simp; omega
+    if h : k <<< (6 : UInt64) < c then
+      have hk : 64 * k.toNat < cap p.mem := by
+        have h := UInt64.lt_iff_toNat_lt.mp h
+        rw [toNat_shl6 (by omega)] at h; omega
+      have ha := p.wf.leaf_addr hc hk
+      scanUsed p c k (flip (p.mem.get (21 + c + k) (by rw [ha.1]; exact ha.2))) hc hk
+    else p.status 1
+termination_by (1024 - j.toNat, out.toNat)
+decreasing_by
+  · exact Prod.Lex.right _ (dropLowest_lt h0)
+  · have e : (j + 1).toNat = j.toNat + 1 := e
+    exact Prod.Lex.left _ _ (by omega)
+
+/-- Finds the first slot from `start` on that is held or closed. It looks at slot `start` by
+itself first, so that finding many slots side by side reads no index. -/
 @[export cada_pool_next_used]
 def nextUsed (p : Pool) (start : UInt64) : Pool :=
   have hs := p.wf.index.size_gt
-  usedFrom p (p.mem.get 2 (by simp; omega)) start (by simp [cap])
+  let c := p.mem.get 2 (by simp; omega)
+  have hc : c.toNat = cap p.mem := by simp [c, cap]
+  if h : start < c then
+    have hi : start.toNat < cap p.mem := by rw [← hc]; exact h
+    have ha := p.wf.slot_addr hi
+    let s := p.mem.get (21 + start) (by omega)
+    if Out s then report p s start
+    else
+      let j := start >>> (6 : UInt64)
+      have hj : 64 * j.toNat < cap p.mem := by simp only [j, toNat_shift6]; omega
+      have hl := p.wf.leaf_addr hc hj
+      scanUsed p c j (flip (p.mem.get (21 + c + j) (by omega)) &&&
+        ((0xffffffffffffffff : UInt64) <<< (start &&& 63))) hc hj
+  else p.status 1
 
 end Cada.Core.Pool
