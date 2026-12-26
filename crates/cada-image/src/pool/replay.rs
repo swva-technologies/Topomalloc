@@ -15,6 +15,9 @@ const FEWEST: usize = 2000;
 /// Words that hold the largest pool in the vectors.
 pub(crate) const WORDS: usize = 70_000;
 
+/// The most handles that one call gives back in the vectors.
+const MOST: usize = 100;
+
 /// The statuses of a run that is refused.
 const EXHAUSTED: u64 = 1;
 const BAD_RUN: u64 = 3;
@@ -32,6 +35,8 @@ pub(crate) trait Subject {
     fn resolve(&mut self, handle: u64) -> Option<u64>;
     /// Gives back the slot a handle names.
     fn release(&mut self, handle: u64) -> Option<()>;
+    /// Gives back the slots that several handles name, and counts them.
+    fn release_many(&mut self, handles: &[Handle]) -> usize;
     /// Gives back every slot.
     fn release_all(&mut self);
 }
@@ -75,6 +80,10 @@ impl Subject for Pool<'_, Replayed> {
         self.release_handle(Handle::from_raw(handle)).ok()
     }
 
+    fn release_many(&mut self, handles: &[Handle]) -> usize {
+        self.release_handles(handles)
+    }
+
     fn release_all(&mut self) {
         Pool::release_all(self);
     }
@@ -109,6 +118,10 @@ impl Subject for Direct<'_> {
 
     fn release(&mut self, handle: u64) -> Option<()> {
         Direct::release(self, handle)
+    }
+
+    fn release_many(&mut self, handles: &[Handle]) -> usize {
+        self.release_handles(handles)
     }
 
     fn release_all(&mut self) {
@@ -240,6 +253,18 @@ fn agrees(pool: &mut impl Subject, vectors: &mut Vectors) -> Result<bool, Failur
             pool.release_all();
             done
         }
+        6 => {
+            let expected = answer()?;
+            let mut handles = [Handle::from_raw(0); MOST];
+            let count = usize::try_from(argument).map_err(|_| vectors.malformed())?;
+            let handles = handles
+                .get_mut(..count)
+                .ok_or_else(|| vectors.malformed())?;
+            for handle in handles.iter_mut() {
+                *handle = Handle::from_raw(vectors.next()?);
+            }
+            Some(pool.release_many(handles) as u64) == expected
+        }
         _ => return Err(vectors.malformed()),
     })
 }
@@ -275,6 +300,11 @@ mod tests {
         fn release(&mut self, handle: u64) -> Option<()> {
             let done = Subject::release(&mut self.0, handle);
             done.or((CALL == 3).then_some(()))
+        }
+
+        fn release_many(&mut self, handles: &[Handle]) -> usize {
+            let count = Subject::release_many(&mut self.0, handles);
+            count + usize::from(CALL == 7)
         }
 
         fn release_all(&mut self) {
@@ -317,6 +347,7 @@ mod tests {
             replay::<WrongMaker<4>>(memory),
             replay::<WrongMaker<5>>(memory),
             replay::<WrongMaker<6>>(memory),
+            replay::<WrongMaker<7>>(memory),
         ] {
             assert!(matches!(result, Err(Failure::Differs(_))), "{result:?}");
         }

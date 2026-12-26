@@ -284,6 +284,20 @@ theorem takeRun_ok {s : State} {n : Nat} {r : List Handle × State} (e : takeRun
       exact ⟨hn, i, of_decide_eq_true h1, fun j hj => by simpa using h3 j hj, rfl⟩
   · cases e
 
+theorem releaseEach_step : ∀ (hs : List Handle) (s : State), s.Later (releaseEach s hs).2 ∧
+    (s.Invariant → (releaseEach s hs).2.Invariant) := by
+  intro hs
+  induction hs with
+  | nil => intro s; exact ⟨State.Later.refl s, id⟩
+  | cons h hs ih =>
+    intro s
+    unfold releaseEach
+    split
+    · exact ih s
+    · rename_i s' e
+      have h1 := release_step (releaseHandle_ok e).2.2
+      exact ⟨h1.1.trans (ih s').1, fun hi => (ih s').2 (h1.2 hi)⟩
+
 theorem getElem?_releaseAll (s : State) (i : Nat) :
     (releaseAll s).slots[i]? = (s.slots[i]?).map (Slot.ended s.kind) := by
   simp [releaseAll]
@@ -353,6 +367,7 @@ theorem exec_step (s : State) (r : Request) :
     rcases e : releaseHandle s h with r | s'
     · simpa [exec, e] using State.Later.refl s
     · simpa [exec, e] using release_step (releaseHandle_ok e).2.2
+  | releaseMany hs => exact releaseEach_step hs s
   | releaseAll => exact releaseAll_step s
 
 theorem run_step (reqs : List Request) : ∀ s : State,
@@ -369,8 +384,25 @@ theorem run_step (reqs : List Request) : ∀ s : State,
 theorem exec_refused {s : State} {req : Request} {r : Refusal} (h : (exec s req).2 = .refused r) :
     (exec s req).1 = s := by
   cases req with
-  | releaseAll => cases h
+  | releaseAll | releaseMany _ => cases h
   | _ => simp only [exec] at h ⊢ <;> split <;> simp_all
+
+/-- Giving back several slots in one call is giving them back one call at a time. -/
+theorem releaseEach_eq : ∀ (hs : List Handle) (s : State),
+    (releaseEach s hs).2 = run s (hs.map .releaseHandle) ∧
+      (releaseEach s hs).1 = releases s (hs.map .releaseHandle) := by
+  intro hs
+  induction hs with
+  | nil => intro s; exact ⟨rfl, rfl⟩
+  | cons h hs ih =>
+    intro s
+    rcases e : releaseHandle s h with r | s'
+    · have := ih s
+      simpa [releaseEach, run, releases, released, exec, e] using this
+    · have := ih s'
+      simp only [releaseEach, e, List.map_cons, run, List.foldl_cons, exec, releases, released,
+        ite_true]
+      exact ⟨this.1, by rw [this.2]; omega⟩
 
 /-! ## No double hand-out -/
 
@@ -794,6 +826,22 @@ theorem release_spent {s s' : State} {i : Nat} (hs : s.Invariant) (e : release s
       split <;> simp [Slot.spent, Kind.last] at h2 ⊢; omega
   simp only [State.spent, Slot.spent] at *; omega
 
+theorem releaseEach_spent : ∀ (hs : List Handle) (s : State), s.Invariant →
+    (releaseEach s hs).2.spent ≤ s.spent + (releaseEach s hs).1 := by
+  intro hs
+  induction hs with
+  | nil => intro s _; exact Nat.le_refl _
+  | cons h hs ih =>
+    intro s hi
+    unfold releaseEach
+    split
+    · exact ih s hi
+    · rename_i s' e
+      have h1 := (releaseHandle_ok e).2.2
+      have := release_spent hi h1
+      have := ih s' ((release_step h1).2 hi)
+      dsimp only; omega
+
 theorem releaseAll_spent {s : State} (hs : s.Invariant) :
     (releaseAll s).spent ≤ s.spent + s.liveCount := by
   have key : ∀ l : List Slot, (∀ x ∈ l, x.Ok s.kind) →
@@ -830,6 +878,7 @@ theorem run_spent (reqs : List Request) : ∀ s : State, s.Invariant →
         s.spent + released s r := by
       cases r with
       | releaseAll => exact releaseAll_spent hs
+      | releaseMany l => exact releaseEach_spent l s hs
       | take =>
         rcases e : take s with r | ⟨h, s'⟩
         · simp [released, exec, e]

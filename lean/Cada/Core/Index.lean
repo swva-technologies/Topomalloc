@@ -158,100 +158,73 @@ def Indexed (m : Mem) : Prop := ∃ cap free, Index m cap free
 /-- The memory holds an index that has slot `i`. -/
 def HasSlot (m : Mem) (i : UInt64) : Prop := ∃ cap free, Index m cap free ∧ i.toNat < cap
 
-/-- The words `find` reads are inside the memory. -/
+/-- The words `findWord` reads are inside the memory. -/
 theorem Indexed.find_room {m : Mem} (h : Indexed m) (hne : m.read 4 ≠ 0) :
-    (5 + lowest (m.read 4)).toNat < m.size ∧
-      (21 + m.read 2 + ((lowest (m.read 4) <<< (6 : UInt64)) +
-        lowest (m.read ((5 + lowest (m.read 4)).toNat)))).toNat < m.size := by
+    (5 + lowest (m.read 4)).toNat < m.size := by
   obtain ⟨cap, free, h⟩ := h
   have hs := h.size_gt
-  have hr := h.room
-  have hw := h.words
-  have hle := h.le
-  obtain ⟨a1, a2⟩ := h.top_low hne
-  obtain ⟨b1, -⟩ := h.mid_low a1 a2
-  have b0 := (lowest_spec a2).1
-  have ek : (5 + lowest (m.read 4)).toNat = 5 + (lowest (m.read 4)).toNat :=
-    toNat_addr (by simp) (by omega)
-  have e1 : (21 + m.read 2).toNat = 21 + cap := by
-    rw [toNat_addr (by simp) (by have := h.stored; omega), h.stored]; rfl
-  have ej := toNat_join (j := lowest (m.read 4)) (by omega) b0
-  refine ⟨by omega, ?_⟩
-  rw [ek, toNat_addr (by omega) (by omega), e1, ej]
-  omega
+  have := (h.top_low hne).1
+  rw [toNat_addr (by simp) (by omega)]; simp; omega
 
-/-- The lowest free slot. -/
-@[inline] def find (m : Mem) (h : Indexed m) (hne : m.read 4 ≠ 0) : UInt64 :=
+/-- The lowest leaf word that is not 0. When the first middle word is not 0, the answer is
+one of its 64, and the top word is not needed: that is every call in a pool of at most
+4,096 slots. -/
+@[inline] def findWord (m : Mem) (h : Indexed m) (hne : m.read 4 ≠ 0) : UInt64 :=
   have hs : 21 < m.size := h.elim fun _ h => h.elim fun _ h => h.size_gt
   have hr := h.find_room hne
-  let k := lowest (m.get 4 (by simp; omega))
-  let b := lowest (m.get (5 + k) (by simpa [k] using hr.1))
-  let j := (k <<< 6) + b
-  let c := m.get 2 (by simp; omega)
-  (j <<< 6) + lowest (m.get (21 + c + j) (by simpa [k, b, j, c] using hr.2))
+  let first := m.get 5 (by simp; omega)
+  if first ≠ 0 then lowest first
+  else
+    let k := lowest (m.get 4 (by simp; omega))
+    (k <<< 6) + lowest (m.get (5 + k) (by simpa [k] using hr))
 
-/-- `find` returns a free slot, and no lower slot is free. -/
-theorem find_spec {m : Mem} {cap : Nat} {free : Nat → Bool} (h : Index m cap free)
+/-- `findWord` returns a word that is not 0, and no slot of a lower word is free. -/
+theorem findWord_spec {m : Mem} {cap : Nat} {free : Nat → Bool} (h : Index m cap free)
     (hne : m.read 4 ≠ 0) :
-    (find m ⟨cap, free, h⟩ hne).toNat < cap ∧ free (find m ⟨cap, free, h⟩ hne).toNat = true ∧
-      ∀ i < (find m ⟨cap, free, h⟩ hne).toNat, free i = false := by
+    (findWord m ⟨cap, free, h⟩ hne).toNat < wordsFor cap ∧
+      m.read (21 + cap + (findWord m ⟨cap, free, h⟩ hne).toNat) ≠ 0 ∧
+      ∀ i < cap, i / 64 < (findWord m ⟨cap, free, h⟩ hne).toNat → free i = false := by
   have hw := h.words
   have hle := h.le
-  obtain ⟨a1, a2⟩ := h.top_low hne
-  obtain ⟨b1, b2⟩ := h.mid_low a1 a2
-  obtain ⟨c1, c2⟩ := h.leaf_low b1 b2
-  obtain ⟨-, -, a3⟩ := lowest_spec hne
-  obtain ⟨b0, -, b3⟩ := lowest_spec a2
-  obtain ⟨c0, -, c3⟩ := lowest_spec b2
-  have ek : (5 + lowest (m.read 4)).toNat = 5 + (lowest (m.read 4)).toNat :=
-    toNat_addr (by simp) (by omega)
-  have ej := toNat_join (j := lowest (m.read 4)) (by omega) b0
-  have e1 : (21 + m.read 2).toNat = 21 + cap := by
-    rw [toNat_addr (by simp) (by have := h.stored; omega), h.stored]; rfl
-  have ea : (21 + m.read 2 + (lowest (m.read 4) <<< (6 : UInt64) +
-      lowest (m.read (5 + (lowest (m.read 4)).toNat))) : UInt64).toNat =
-      21 + cap + (64 * (lowest (m.read 4)).toNat +
-        (lowest (m.read (5 + (lowest (m.read 4)).toNat))).toNat) := by
-    rw [toNat_addr (by omega) (by omega), e1, ej]
-  have e : (find m ⟨cap, free, h⟩ hne).toNat = 64 * (64 * (lowest (m.read 4)).toNat +
-      (lowest (m.read (5 + (lowest (m.read 4)).toNat))).toNat) +
-      (lowest (m.read (21 + cap + (64 * (lowest (m.read 4)).toNat +
-        (lowest (m.read (5 + (lowest (m.read 4)).toNat))).toNat)))).toNat := by
-    unfold find
-    simp only [Mem.get_eq, UInt64.reduceToNat, ek]
-    rw [ea]
-    rw [toNat_join (by omega) c0, ej]
-  rw [e]
-  refine ⟨c1, c2, fun i hi => ?_⟩
-  cases hf : free i with
-  | false => rfl
-  | true =>
-    exfalso
-    have hic : i < cap := by omega
-    have l1 := h.leaf_ne hic hf
-    have hj : i / 64 < wordsFor cap := by unfold wordsFor; omega
-    have l2 := h.mid_ne hj l1
-    have t := h.top (i / 64 / 64) (by omega)
-    have hk : i / 64 / 64 < 16 := by omega
-    simp only [hk, l2, decide_true, ne_eq, not_false_eq_true, Bool.and_self] at t
-    have g1 : (lowest (m.read 4)).toNat ≤ i / 64 / 64 := by
-      refine Nat.le_of_not_lt fun hlt => ?_
-      simp [a3 _ hlt] at t
-    have g1' : i / 64 / 64 = (lowest (m.read 4)).toNat := by omega
-    have u := h.mid (i / 64 / 64) hk (i / 64 % 64) (by omega)
-    rw [show 64 * (i / 64 / 64) + i / 64 % 64 = i / 64 by omega] at u
-    simp only [hj, l1, decide_true, ne_eq, not_false_eq_true, Bool.and_self, g1'] at u
-    have g2 : (lowest (m.read (5 + (lowest (m.read 4)).toNat))).toNat ≤ i / 64 % 64 := by
-      refine Nat.le_of_not_lt fun hlt => ?_
-      simp [b3 _ hlt] at u
-    have g2' : i / 64 = 64 * (lowest (m.read 4)).toNat +
-        (lowest (m.read (5 + (lowest (m.read 4)).toNat))).toNat := by omega
-    have v := h.leaf (i / 64) hj (i % 64) (by omega)
-    rw [show 64 * (i / 64) + i % 64 = i by omega, g2'] at v
-    simp only [hic, hf, decide_true, Bool.and_self] at v
-    have : i % 64 < _ := show i % 64 < (lowest (m.read (21 + cap +
-      (64 * (lowest (m.read 4)).toNat +
-        (lowest (m.read (5 + (lowest (m.read 4)).toNat))).toNat)))).toNat by omega
-    simp [c3 _ this] at v
+  -- it is enough to find the lowest middle word that is not 0
+  have key : ∀ k < 16, m.read (5 + k) ≠ 0 → (∀ k' < k, m.read (5 + k') = 0) →
+      (findWord m ⟨cap, free, h⟩ hne).toNat = 64 * k + (lowest (m.read (5 + k))).toNat →
+      (findWord m ⟨cap, free, h⟩ hne).toNat < wordsFor cap ∧
+        m.read (21 + cap + (findWord m ⟨cap, free, h⟩ hne).toNat) ≠ 0 ∧
+        ∀ i < cap, i / 64 < (findWord m ⟨cap, free, h⟩ hne).toNat → free i = false := by
+    intro k hk h1 h2 e
+    obtain ⟨b0, -, b3⟩ := lowest_spec h1
+    obtain ⟨b1, b2⟩ := h.mid_low hk h1
+    rw [e]
+    refine ⟨b1, b2, fun i hi hlt => ?_⟩
+    cases hf : free i with
+    | false => rfl
+    | true =>
+      exfalso
+      have hj : i / 64 < wordsFor cap := by unfold wordsFor; omega
+      have l1 := h.leaf_ne hi hf
+      have l2 := h.mid_ne hj l1
+      by_cases c : i / 64 / 64 < k
+      · exact l2 (h2 _ c)
+      · have u := h.mid k hk (i / 64 % 64) (by omega)
+        rw [show 64 * k + i / 64 % 64 = i / 64 by omega, b3 _ (by omega)] at u
+        simp [hj, l1] at u
+  by_cases h5 : m.read 5 = 0
+  · obtain ⟨a1, a2⟩ := h.top_low hne
+    obtain ⟨-, -, a3⟩ := lowest_spec hne
+    have b0 := (lowest_spec a2).1
+    have ek : (5 + lowest (m.read 4)).toNat = 5 + (lowest (m.read 4)).toNat :=
+      toNat_addr (by simp) (by omega)
+    refine key _ a1 a2 (fun k' hk' => ?_) ?_
+    · have := h.top k' (by omega)
+      rw [a3 _ hk'] at this
+      simpa [show k' < 16 by omega] using this.symm
+    · unfold findWord
+      simp only [Mem.get_eq, UInt64.reduceToNat, h5, ne_eq, not_true_eq_false, ite_false, ek]
+      exact toNat_join (by omega) b0
+  · refine key 0 (by omega) h5 (fun _ hk => absurd hk (Nat.not_lt_zero _)) ?_
+    unfold findWord
+    simp only [Mem.get_eq, UInt64.reduceToNat]
+    rw [ite_eq_left h5]; simp
 
 end Cada.Core

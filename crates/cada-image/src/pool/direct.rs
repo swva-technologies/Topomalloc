@@ -3,6 +3,8 @@
 //! with. It uses the core's own layout and algorithm, is safe Rust and proves
 //! nothing. Nothing but this test program may use it.
 
+use cada_pool::Handle;
+
 /// Where the parts are; see `Cada.Core.Pool`.
 const TOP: usize = 4;
 const MIDDLE: usize = 5;
@@ -74,35 +76,50 @@ impl<'a> Direct<'a> {
         }
     }
 
-    /// Takes the lowest free slot.
+    /// The lowest leaf word that is not 0. One must be.
     #[inline]
-    fn issue(&mut self) -> Option<u64> {
-        let top = self.memory[TOP];
-        if top == 0 {
-            return None;
+    fn find(&self) -> usize {
+        let first = self.memory[MIDDLE];
+        if first != 0 {
+            return lowest(first);
         }
-        let k = lowest(top);
-        let middle = self.memory[MIDDLE + k];
-        let j = k * 64 + lowest(middle);
+        let k = lowest(self.memory[TOP]);
+        k * 64 + lowest(self.memory[MIDDLE + k])
+    }
+
+    /// Writes leaf word `j`, which was not 0.
+    #[inline]
+    fn settle(&mut self, j: usize, left: u64) {
         let at = self.leaves() + j;
-        let leaf = self.memory[at];
-        let i = j * 64 + lowest(leaf);
-        self.memory[at] = leaf & (leaf - 1);
-        if leaf & (leaf - 1) == 0 {
-            self.memory[MIDDLE + k] = middle & (middle - 1);
-            if middle & (middle - 1) == 0 {
-                self.memory[TOP] = top & (top - 1);
+        self.memory[at] = left;
+        if left == 0 {
+            self.memory[MIDDLE + j / 64] ^= bit(j);
+            if self.memory[MIDDLE + j / 64] == 0 {
+                self.memory[TOP] ^= bit(j / 64);
             }
         }
+    }
+
+    /// Takes the lowest slot of leaf word `j`, whose free slots are `left`.
+    #[inline]
+    fn hand(&mut self, j: usize, left: u64) -> u64 {
+        let i = j * 64 + lowest(left);
         let word = self.memory[SLOTS + i];
         self.memory[SLOTS + i] = word + 1;
-        Some((word << 15) | i as u64)
+        (word << 15) | i as u64
     }
 
     /// Takes one slot.
     #[inline(never)]
     pub(crate) fn take(&mut self) -> Option<u64> {
-        self.issue()
+        if self.memory[TOP] == 0 {
+            return None;
+        }
+        let j = self.find();
+        let left = self.memory[self.leaves() + j];
+        let handle = self.hand(j, left);
+        self.settle(j, left & (left - 1));
+        Some(handle)
     }
 
     /// Takes up to `most` slots; their handles are in [`Self::batch`].
@@ -113,13 +130,18 @@ impl<'a> Direct<'a> {
         if most != 0 && self.memory[TOP] == 0 {
             return None;
         }
-        for taken in 0..most {
-            match self.issue() {
-                Some(handle) => self.memory[base + taken] = handle,
-                None => return Some(taken),
+        let mut taken = 0;
+        while taken < most && self.memory[TOP] != 0 {
+            let j = self.find();
+            let mut left = self.memory[self.leaves() + j];
+            while taken < most && left != 0 {
+                self.memory[base + taken] = self.hand(j, left);
+                left &= left - 1;
+                taken += 1;
             }
+            self.settle(j, left);
         }
-        Some(most)
+        Some(taken)
     }
 
     /// Takes `length` slots side by side in one leaf word; their handles are in
@@ -185,6 +207,46 @@ impl<'a> Direct<'a> {
         Some(())
     }
 
+    /// Gives back the slots that these handles name, and counts them. It needs no copy of
+    /// them, and works on a copy of one leaf word, as the core does.
+    #[inline(never)]
+    pub(crate) fn release_handles(&mut self, handles: &[Handle]) -> usize {
+        let mut released = 0;
+        let mut j = 0;
+        let mut free = self.memory[self.leaves()];
+        for handle in handles {
+            let Some(i) = self.resolve_inline(handle.to_raw()) else {
+                continue;
+            };
+            if i / 64 != j {
+                self.record(j, free);
+                j = i / 64;
+                free = self.memory[self.leaves() + j];
+            }
+            if self.end(i) {
+                free |= bit(i);
+            }
+            released += 1;
+        }
+        self.record(j, free);
+        released
+    }
+
+    /// Writes leaf word `j`, whose free slots were some of `free`.
+    #[inline]
+    fn record(&mut self, j: usize, free: u64) {
+        let leaf = self.leaves() + j;
+        let old = self.memory[leaf];
+        self.memory[leaf] = free;
+        if old == 0 && free != 0 {
+            let old = self.memory[MIDDLE + j / 64];
+            self.memory[MIDDLE + j / 64] = old | bit(j);
+            if old == 0 {
+                self.memory[TOP] |= bit(j / 64);
+            }
+        }
+    }
+
     /// Gives back every held slot.
     #[inline(never)]
     pub(crate) fn release_all(&mut self) {
@@ -198,12 +260,18 @@ impl<'a> Direct<'a> {
     /// Gives back slot `i`, which is held.
     #[inline]
     fn give_back(&mut self, i: usize) {
+        if self.end(i) {
+            self.raise(i);
+        }
+    }
+
+    /// Ends the holding of slot `i`, and says whether it is free now or retired.
+    #[inline]
+    fn end(&mut self, i: usize) -> bool {
         let word = self.memory[SLOTS + i];
         let last = word == (self.memory[LIMITS] >> 16) * 2 + 1;
         self.memory[SLOTS + i] = if last { RETIRED } else { word + 1 };
-        if !last {
-            self.raise(i);
-        }
+        !last
     }
 
     /// [`Self::resolve`], for use inside another call.

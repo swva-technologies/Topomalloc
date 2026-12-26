@@ -380,6 +380,69 @@ impl<'a, T> Pool<'a, T> {
         }
     }
 
+    /// Gives back slots and returns how many of them came back. Those whose life already
+    /// ended through their handle are passed over, as [`release`](Self::release) refuses
+    /// them.
+    ///
+    /// This does what `release` does for each slot, in fewer instructions.
+    ///
+    /// ```
+    /// # use cada_pool::Pool;
+    /// # let mut memory = [0; 100];
+    /// # let mut pool = Pool::<()>::start(&mut memory, 64, 8).unwrap();
+    /// let (a, b) = (pool.take().unwrap(), pool.take().unwrap());
+    /// pool.release_handle(b.handle()).unwrap();
+    /// assert_eq!(pool.release_many([a, b]), 1);
+    /// ```
+    pub fn release_many(&mut self, slots: impl IntoIterator<Item = Slot<T>>) -> usize {
+        let mut slots = slots.into_iter();
+        let mut released = 0;
+        loop {
+            let batch = self.batch();
+            let room = batch.len();
+            let mut count = 0;
+            for (word, slot) in batch.iter_mut().zip(slots.by_ref()) {
+                *word = slot.handle.0;
+                count += 1;
+            }
+            released += self.release_batch(count);
+            if count < room || room == 0 {
+                return released;
+            }
+        }
+    }
+
+    /// Gives back the slots these handles name and returns how many came back. A handle
+    /// that does not name a held slot is passed over; so is one that comes twice, the
+    /// second time.
+    pub fn release_handles(&mut self, handles: &[Handle]) -> usize {
+        let mut released = 0;
+        // A batch has at least one word.
+        for handles in handles.chunks(self.batch().len().max(1)) {
+            for (word, handle) in self.batch().iter_mut().zip(handles) {
+                *word = handle.0;
+            }
+            released += self.release_batch(handles.len());
+        }
+        released
+    }
+
+    /// The words of a batch. What they hold between calls does not matter to the core: they
+    /// are not part of what makes a pool well-formed (`Cada.Core.Pool.Wf.outside`).
+    #[inline]
+    fn batch(&mut self) -> &mut [u64] {
+        self.memory.get_mut(self.batch_at..).unwrap_or(&mut [])
+    }
+
+    /// Gives back what the first `count` words of the batch name, and counts it.
+    #[inline]
+    fn release_batch(&mut self, count: usize) -> usize {
+        // SAFETY: as in `take`; only words of the batch were written since, and any number
+        // is a handle.
+        unsafe { linked::cada_pool_release_many(self.memory.as_mut_ptr(), count as u64) };
+        usize::try_from(self.word(1)).unwrap_or(0)
+    }
+
     /// Gives back every held slot, whoever holds it, and also those that were dropped
     /// without being given back. Every [`Slot`] and [`Handle`] from before is refused
     /// from now on, so this is how to start again when a client goes away.
@@ -581,6 +644,31 @@ mod tests {
         // Slot 1 was dropped without being given back.
         pool.release_all();
         assert_eq!(pool.take().map(|s| s.index()), Ok(1));
+    }
+
+    #[test]
+    fn many_slots_come_back_in_batches() {
+        let mut memory = [0; 400];
+        let mut pool = Pool::<()>::start(&mut memory, 130, 8).unwrap();
+        for total in [0, 1, 7, 8, 9, 16, 130] {
+            let slots: std::vec::Vec<_> = (0..total).map(|_| pool.take().unwrap()).collect();
+            let handles: std::vec::Vec<_> = slots.iter().map(Slot::handle).collect();
+            assert_eq!(pool.release_many(slots), total);
+            assert!(handles.iter().all(|&h| pool.resolve(h) == Err(Stale)));
+            assert_eq!(pool.release_handles(&handles), 0);
+            let again: std::vec::Vec<_> = (0..total).map(|_| pool.take().unwrap()).collect();
+            let handles: std::vec::Vec<_> = again.iter().map(Slot::handle).collect();
+            assert_eq!(pool.release_handles(&handles), total);
+            assert_eq!(pool.release_many(again), 0);
+        }
+        // Each slot is free once: a handle that comes twice counts once.
+        let slot = pool.take().unwrap();
+        assert_eq!(slot.index(), 0);
+        let twice = [slot.handle(), slot.handle(), Handle::from_raw(u64::MAX)];
+        assert_eq!(pool.release_handles(&twice), 1);
+        let mut taken = 0;
+        while pool.take_many(8, |_| taken += 1).is_ok() {}
+        assert_eq!(taken, 130);
     }
 
     #[test]

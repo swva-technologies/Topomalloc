@@ -75,29 +75,31 @@ structure Pool where
 
 /-! ## The answer words -/
 
-/-- Words 0 and 1 are not part of the pool. -/
-theorem Wf.answer {m : Mem} (h : Wf m) {i v : UInt64} (hi : i.toNat < 2) :
-    Wf (m.set i v (by have := h.index.size_gt; omega)) := by
-  have r : ∀ x, 2 ≤ x → (m.set i v (by have := h.index.size_gt; omega)).read x = m.read x := by
-    intro x hx; rw [Mem.read_set, ite_eq_right (by omega)]
-  have ec : cap (m.set i v (by have := h.index.size_gt; omega)) = cap m := by
-    unfold cap; rw [r 2 (by omega)]
-  have eb : batch (m.set i v (by have := h.index.size_gt; omega)) = batch m := by
-    unfold batch; rw [r 3 (by omega)]
+/-- Words 0 and 1, and the batch's words, are not part of the pool. -/
+theorem Wf.outside {m : Mem} (h : Wf m) {i v : UInt64} (hd : i.toNat < m.size)
+    (hi : i.toNat < 2 ∨ batchAt m ≤ i.toNat) : Wf (m.set i v hd) := by
+  unfold batchAt at hi
+  have r : ∀ x, 2 ≤ x → x < 21 + cap m + wordsFor (cap m) → (m.set i v hd).read x = m.read x := by
+    intro x hx _; rw [Mem.read_set, ite_eq_right (by omega)]
+  have ec : cap (m.set i v hd) = cap m := by unfold cap; rw [r 2 (by omega) (by omega)]
+  have e3 := r 3 (by omega) (by omega)
+  have eb : batch (m.set i v hd) = batch m := by unfold batch; rw [e3]
   refine ⟨?_, by rw [eb, ec]; exact h.batch_le, ?_, ?_⟩
   · rw [ec]
-    exact h.index.frame (by simp) (fun x hx => r x (by unfold InIndex at hx; omega))
-      (fun j _ => by rw [r _ (by omega)])
+    exact h.index.frame (by simp)
+      (fun x hx => r x (by unfold InIndex at hx; omega) (by unfold InIndex at hx; omega))
+      (fun j _ => by rw [r _ (by omega) (by omega)])
   · unfold batchAt; rw [eb, ec, Mem.size_set]; exact h.room
-  · intro j hj; unfold lastGen; rw [r _ (by omega), r 3 (by omega)]; exact h.slot j (by rwa [ec] at hj)
+  · intro j hj; rw [ec] at hj
+    unfold lastGen; rw [r _ (by omega) (by omega), e3]; exact h.slot j hj
 
 /-- Writes the status word. -/
 @[inline] def Pool.status (p : Pool) (v : UInt64) : Pool :=
-  ⟨p.mem.set 0 v (by have := p.wf.index.size_gt; simp; omega), p.wf.answer (by simp)⟩
+  ⟨p.mem.set 0 v (by have := p.wf.index.size_gt; simp; omega), p.wf.outside _ (.inl (by simp))⟩
 
 /-- Writes the answer word. -/
 @[inline] def Pool.answer (p : Pool) (v : UInt64) : Pool :=
-  ⟨p.mem.set 1 v (by have := p.wf.index.size_gt; simp; omega), p.wf.answer (by simp)⟩
+  ⟨p.mem.set 1 v (by have := p.wf.index.size_gt; simp; omega), p.wf.outside _ (.inl (by simp))⟩
 
 /-! ## Taking -/
 
@@ -116,10 +118,8 @@ theorem Wf.slot_addr {m : Mem} (h : Wf m) {i : UInt64} (hi : i.toNat < cap m) :
   let m2 := m1.set (21 + i) (s + 1) (by simp only [m1, hs]; omega)
   m2.set dst ((s <<< 15) + i) (by simp only [m2, m1, Mem.size_set, hs]; exact hd)
 
-/-- What `issueAt` leaves behind. -/
-structure Issued (m m' : Mem) (i dst : Nat) : Prop where
-  /-- Still a pool. -/
-  wf : Wf m'
+/-- The words of a slot that was free and is now held, and its handle. -/
+structure Handed (m m' : Mem) (i dst : Nat) : Prop where
   /-- As large as before. -/
   size : m'.size = m.size
   /-- The slot was free. -/
@@ -130,6 +130,32 @@ structure Issued (m m' : Mem) (i dst : Nat) : Prop where
   handle : (m'.read dst).toNat = (m.read (21 + i)).toNat / 2 * 65536 + i
   /-- Nothing else outside the bitmap changed. -/
   frame : ∀ x, x ≠ dst → (x < 4 ∨ batchAt m ≤ x) → m'.read x = m.read x
+
+/-- A pool whose index was changed is a pool if the index is right about its slots. -/
+theorem wf_of_updated {m m' : Mem}
+    (u : Updated m m' (cap m) (fun i => freeWord (m.read (21 + i)))) (hb : batch m ≤ cap m)
+    (hr : batchAt m + batch m ≤ m.size)
+    (hs : ∀ i < cap m, (m.read (21 + i)).toNat ≤ 2 * lastGen m + 1 ∨
+      (m.read (21 + i)).toNat = 2 ^ 49) :
+    Wf m' ∧ m'.size = m.size ∧ (∀ i < cap m, m'.read (21 + i) = m.read (21 + i)) ∧
+      ∀ x, (x < 4 ∨ batchAt m ≤ x) → m'.read x = m.read x := by
+  have fr : ∀ x, (x < 4 ∨ batchAt m ≤ x) → m'.read x = m.read x := fun x hx => by
+    unfold batchAt at hx; exact u.frame x (by omega) (by omega)
+  have fs : ∀ i < cap m, m'.read (21 + i) = m.read (21 + i) := fun i hi =>
+    u.frame _ (by omega) (by omega)
+  have ec : cap m' = cap m := by unfold cap; rw [fr 2 (.inl (by omega))]
+  have eb : batch m' = batch m := by unfold batch; rw [fr 3 (.inl (by omega))]
+  have eg : lastGen m' = lastGen m := by unfold lastGen; rw [fr 3 (.inl (by omega))]
+  refine ⟨⟨?_, by rw [eb, ec]; exact hb, ?_, ?_⟩, u.size, fs, fr⟩
+  · rw [ec]
+    exact u.index.frame rfl (fun _ _ => rfl) (fun i hi => by rw [fs i hi])
+  · unfold batchAt; rw [eb, ec, u.size]; exact hr
+  · intro i hi; rw [ec] at hi; rw [eg, fs i hi]; exact hs i hi
+
+/-- What `issueAt` leaves behind. -/
+structure Issued (m m' : Mem) (i dst : Nat) : Prop extends Handed m m' i dst where
+  /-- Still a pool. -/
+  wf : Wf m'
 
 theorem issueAt_spec {m : Mem} (h : Wf m) (I : UInt64) (hi : I.toNat < cap m)
     (hf : freeWord (m.read (21 + I.toNat)) = true) (dst : UInt64)
@@ -172,8 +198,11 @@ theorem issueAt_spec {m : Mem} (h : Wf m) (I : UInt64) (hi : I.toNat < cap m)
   have eg : lastGen (issueAt m h I hi hf dst hd) = lastGen m := by
     unfold lastGen; rw [fr 3 (by omega) (.inl (by omega))]
   have := lastGen_lt m
-  refine ⟨⟨?_, by rw [eb, ec]; exact h.batch_le, ?_, ?_⟩,
-    es, ⟨hi, hf⟩, rs, ?_, fr⟩
+  refine ⟨⟨es, ⟨hi, hf⟩, rs, ?_, fr⟩, ⟨?_, by rw [eb, ec]; exact h.batch_le, ?_, ?_⟩⟩
+  · rw [r, ite_eq_left rfl]
+    have e1 : (m.read (21 + I.toNat) <<< 15).toNat = (m.read (21 + I.toNat)).toNat / 2 * 65536 := by
+      simp [Nat.shiftLeft_eq]; omega
+    rw [UInt64.toNat_add, e1]; omega
   · rw [ec]
     refine u.index.frame (by rw [es, u.size]) (fun x hx => ?_) (fun j hj => ?_)
     · unfold InIndex at hx
@@ -192,57 +221,6 @@ theorem issueAt_spec {m : Mem} (h : Wf m) (I : UInt64) (hi : I.toNat < cap m)
     split
     · rw [odd]; omega
     · exact h.slot j hj
-  · rw [r, ite_eq_left rfl]
-    have e1 : (m.read (21 + I.toNat) <<< 15).toNat = (m.read (21 + I.toNat)).toNat / 2 * 65536 := by
-      simp [Nat.shiftLeft_eq]; omega
-    rw [UInt64.toNat_add, e1]; omega
-
-/-- Takes the lowest free slot and writes its handle at `dst`. -/
-@[inline] def issue (m : Mem) (h : Wf m) (hne : m.read 4 ≠ 0) (dst : UInt64)
-    (hd : dst.toNat < m.size) : Mem :=
-  issueAt m h (find m h.indexed hne) (find_spec h.index hne).1 (find_spec h.index hne).2.1 dst hd
-
-theorem issue_spec {m : Mem} (h : Wf m) (hne : m.read 4 ≠ 0) (dst : UInt64)
-    (hd : dst.toNat < m.size) (hp : dst.toNat = 1 ∨ batchAt m ≤ dst.toNat) :
-    Issued m (issue m h hne dst hd) (find m h.indexed hne).toNat dst.toNat :=
-  issueAt_spec h _ _ _ dst hd hp
-
-/-- Takes one slot. -/
-@[export cada_pool_take]
-def take (p : Pool) : Pool :=
-  if hne : p.mem.get 4 (by have := p.wf.index.size_gt; simp; omega) ≠ 0 then
-    have hd : (1 : UInt64).toNat < p.mem.size := by have := p.wf.index.size_gt; simp; omega
-    have hne : p.mem.read 4 ≠ 0 := by simpa using hne
-    Pool.status ⟨issue p.mem p.wf hne 1 hd, (issue_spec p.wf hne 1 hd (.inl rfl)).wf⟩ 0
-  else p.status 1
-
-/-- Takes slots until `n` are taken or none is free. `t` are taken already;
-handle `t` goes to word `base + t`. The answer word gets the count. -/
-def issueMany (p : Pool) (base n t : UInt64) (hb : base.toNat = batchAt p.mem)
-    (hn : n.toNat ≤ batch p.mem) : Pool :=
-  if ht : t < n then
-    if hne : p.mem.get 4 (by have := p.wf.index.size_gt; simp; omega) ≠ 0 then
-      have hne : p.mem.read 4 ≠ 0 := by simpa using hne
-      have ht' : t.toNat < n.toNat := ht
-      have hle := p.wf.index.le
-      have hw := p.wf.index.words
-      have hbl := p.wf.batch_le
-      have ea : (base + t).toNat = base.toNat + t.toNat := by
-        rw [UInt64.toNat_add]; unfold batchAt at hb; omega
-      have hd : (base + t).toNat < p.mem.size := by have := p.wf.room; omega
-      have s := issue_spec p.wf hne (base + t) hd (.inr (by omega))
-      have h2 : batchAt (issue p.mem p.wf hne (base + t) hd) = batchAt p.mem := by
-        unfold batchAt cap; rw [s.frame 2 (by unfold batchAt at hb; omega) (.inl (by omega))]
-      have h3 : batch (issue p.mem p.wf hne (base + t) hd) = batch p.mem := by
-        unfold batch; rw [s.frame 3 (by unfold batchAt at hb; omega) (.inl (by omega))]
-      issueMany ⟨issue p.mem p.wf hne (base + t) hd, s.wf⟩ base n (t + 1)
-        (by rw [h2]; exact hb) (by rw [h3]; exact hn)
-    else p.answer t
-  else p.answer t
-termination_by n.toNat - t.toNat
-decreasing_by
-  have := n.toNat_lt
-  rw [UInt64.toNat_add]; simp; omega
 
 /-- Where the handles of a batch go, computed. -/
 @[inline] def batchBase (c : UInt64) : UInt64 := 21 + c + ((c + 63) >>> (6 : UInt64))
@@ -263,26 +241,6 @@ theorem toNat_low16 (x : UInt64) : (x &&& 0xffff).toNat = x.toNat % 65536 := by
 
 theorem toNat_batchOf (w : UInt64) : ((w &&& 0xffff) + 1).toNat = w.toNat % 65536 + 1 := by
   rw [UInt64.toNat_add, toNat_low16]; simp; omega
-
-/-- Takes up to `n` slots, and at most the pool's batch limit. -/
-@[export cada_pool_take_many]
-def takeMany (p : Pool) (n : UInt64) : Pool :=
-  have hs := p.wf.index.size_gt
-  let b := (p.mem.get 3 (by simp; omega) &&& 0xffff) + 1
-  let k := if n < b then n else b
-  if k ≠ 0 ∧ p.mem.get 4 (by simp; omega) = 0 then p.status 1
-  else
-    (issueMany p (batchBase (p.mem.get 2 (by simp; omega))) k 0
-      (by
-        have := p.wf.index.le
-        rw [Mem.get_eq]
-        exact toNat_batchBase this)
-      (by
-        have e : b.toNat = batch p.mem := by simp only [b, Mem.get_eq]; exact toNat_batchOf _
-        simp only [k]
-        split
-        next h => have h' : n.toNat < b.toNat := h; omega
-        next => omega)).status 0
 
 /-! ## Giving back -/
 
@@ -323,26 +281,29 @@ theorem toNat_nextWord {m : Mem} {s : UInt64}
 /-- Gives back slot `i`, which is held. -/
 @[inline] def giveBack (m : Mem) (h : Wf m) (i : UInt64) (hi : i.toNat < cap m) : Mem :=
   have ha := h.slot_addr hi
-  let s := nextWord (m.get (21 + i) (by omega)) (m.get 3 (by simp; omega))
   have hb : (21 + i).toNat < m.size := by omega
-  let m1 := m.set (21 + i) s hb
-  if s = 0x2000000000000 then m1
+  let s := m.get (21 + i) hb
+  if s = heldWord (m.get 3 (by simp; omega)) then m.set (21 + i) 0x2000000000000 hb
   else
+    let m1 := m.set (21 + i) (s + 1) hb
     raiseSlot m1 i ⟨_, _, h.index.frame (by simp [m1]) (fun x hx => by
       unfold InIndex at hx
       have hx' : x ≠ (21 + i).toNat := by omega
       simp only [m1, Mem.read_set, hx', ite_false]) (fun _ _ => rfl), hi⟩
 
-/-- What `giveBack` leaves behind. -/
-structure Returned (m m' : Mem) (i : Nat) : Prop where
-  /-- Still a pool. -/
-  wf : Wf m'
+/-- What giving back slot `i` does, whatever the index says. -/
+structure Moved (m m' : Mem) (i : Nat) : Prop where
   /-- As large as before. -/
   size : m'.size = m.size
   /-- The slot's word moved on, and no other slot changed. -/
   slots : ∀ j < cap m, m'.read (21 + j) = if j = i then nextWord (m.read (21 + i)) (m.read 3) else m.read (21 + j)
   /-- Nothing else outside the bitmap changed. -/
   frame : ∀ x, (x < 4 ∨ batchAt m ≤ x) → m'.read x = m.read x
+
+/-- What `giveBack` leaves behind. -/
+structure Returned (m m' : Mem) (i : Nat) : Prop extends Moved m m' i where
+  /-- Still a pool. -/
+  wf : Wf m'
 
 theorem giveBack_spec {m : Mem} (h : Wf m) (i : UInt64) (hi : i.toNat < cap m)
     (hl : (m.read (21 + i.toNat)).toNat % 2 = 1) :
@@ -383,8 +344,7 @@ theorem giveBack_spec {m : Mem} (h : Wf m) (i : UInt64) (hi : i.toNat < cap m)
     have ec : cap m' = cap m := by unfold cap; rw [fr 2 (.inl (by omega))]
     have eb : batch m' = batch m := by unfold batch; rw [fr 3 (.inl (by omega))]
     have eg : lastGen m' = lastGen m := by unfold lastGen; rw [fr 3 (.inl (by omega))]
-    refine ⟨⟨?_, by rw [eb, ec]; exact h.batch_le, ?_, ?_⟩,
-      es, by rw [hW]; exact rs, fr⟩
+    refine ⟨⟨es, by rw [hW]; exact rs, fr⟩, ⟨?_, by rw [eb, ec]; exact h.batch_le, ?_, ?_⟩⟩
     · rw [ec]
       refine u.index.frame rfl (fun _ _ => rfl) (fun j hj => ?_)
       rw [rs j hj]; split <;> rfl
@@ -395,23 +355,31 @@ theorem giveBack_spec {m : Mem} (h : Wf m) (i : UInt64) (hi : i.toNat < cap m)
       split
       · exact n1
       · exact h.slot j hj
+  have retires : m.read (21 + i.toNat) = heldWord (m.read 3) ↔ W.toNat = 2 ^ 49 := by
+    rw [← UInt64.toNat_inj, toNat_heldWord, n2,
+      show (m.read 3).toNat / 65536 = lastGen m from rfl]
+    split <;> omega
   unfold giveBack
-  simp only [Mem.get_eq, ea, UInt64.reduceToNat, hW]
+  simp only [Mem.get_eq, ea, UInt64.reduceToNat]
   split
   next e =>
+    have e3 : W = 0x2000000000000 := by rw [← hW]; exact ite_eq_left e
+    subst e3
     refine finish _ ⟨ix.frame rfl (fun _ _ => rfl) (fun j hj => ?_), rfl, fun _ _ _ => rfl⟩
     by_cases e' : j = i.toNat
     · subst e'
-      have e2 : W.toNat = 2 ^ 49 := by rw [e]; rfl
+      have e2 := retires.mp e
       simp only [ite_true, freeWord]
       rw [decide_eq_false (by omega), decide_eq_false (by omega)]
     · simp [e']
   next e =>
+    have e3 : m.read (21 + i.toNat) + 1 = W := by rw [← hW]; exact (ite_eq_right e).symm
+    subst e3
     have u := raiseSlot_spec ix i hi
     refine finish _ ⟨u.index.frame rfl (fun _ _ => rfl) (fun j hj => ?_), u.size, u.frame⟩
     by_cases e' : j = i.toNat
     · subst e'
-      have e2 : W.toNat ≠ 2 ^ 49 := fun h => e (UInt64.toNat_inj.mp h)
+      have e2 := mt retires.mpr e
       simp only [ite_true, freeWord, decide_true, Bool.or_true, decide_eq_true_eq]
       split at n2 <;> omega
     · simp [e']
