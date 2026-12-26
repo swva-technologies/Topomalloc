@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT
 import Cada.Spec.Rebuild
+import Cada.Spec.Cheapest
 
 /-!
 Runs the block tree's specification on pseudo-random requests and prints what it
@@ -27,6 +28,9 @@ these, and then its answer:
   status and, when that is 0, the number.
 * `6` for how many blocks are divided. The answer is the number.
 * `7` for the most that can ever be divided. The answer is the number.
+* `8 order` for the block that takes the fewest merges. The answer is a status and, when
+  that is 0, an offset, an order and the number of merges.
+* `9 offset order` for the next step towards this block. The answer is that of plan.
 
 The steps are 0 take, 1 split, 2 merge and 3 release. The statuses are those of
 `Cada.Core.BlockTree`. A block to release is always aligned, because the replay
@@ -43,6 +47,8 @@ structure Gen where
   seed : UInt64
   /-- The last step planned and not yet committed. -/
   next : Option Step := none
+  /-- The block that the steps lead to, if they lead to a chosen one. -/
+  aim : Option Block := none
 
 /-- A number below `n`. -/
 def draw (g : Gen) (n : Nat) : Nat × Gen :=
@@ -138,15 +144,44 @@ def mergeLine (g : Gen) : String × Gen :=
   | some p => (s!"4 0 {p.offset} {p.order}", { g with next := some (.merge p) })
   | none => ("4 1", g)
 
+/-- Asks for the block that takes the fewest merges, and then aims at it, or aims at some
+other block. -/
+def cheapLine (g : Gen) : String × Gen :=
+  let (which, g) := draw g 4
+  if which = 0 then
+    let (b, g) := drawBlock g
+    aimLine g ⟨b.offset % offsetLimit, b.order⟩
+  else
+    let (o, g) := drawOrder g
+    -- An order that needs merges, if there is one: they are rare otherwise.
+    let merged := (List.range (g.tree.config.maxOrder + 1)).filter fun k =>
+      (bestFit k g.tree.free).isNone && !(g.tree.freeable k).isEmpty
+    let (i, g) := draw g (max 1 merged.length)
+    let o := if which = 1 then o else merged[i]?.getD o
+    match cheapest g.tree o with
+    | .ok (b, n) => (s!"8 {o} 0 {b.offset} {b.order} {n}", { g with aim := some b })
+    | .error r => (s!"8 {o} {statusOf r}", g)
+where
+  /-- Asks for the next step towards a block. -/
+  aimLine (g : Gen) (b : Block) : String × Gen :=
+    match stepAt g.tree b with
+    | .ok step => (s!"9 {b.offset} {b.order} 0 {numbers step}",
+        { g with next := some step, aim := if step = .take b then none else some b })
+    | .error r => (s!"9 {b.offset} {b.order} {statusOf r}", { g with aim := none })
+
 /-- One call: what to print and the state after. `eager` of 8 calls ask. -/
 def call (g : Gen) (eager : Nat) : String × Gen :=
   let (k, g) := draw g 8
   match g.next with
   | some step => if k = 0 then ("", { g with next := none }) else commitLine g step
   | none =>
+    match g.aim with
+    | some b => cheapLine.aimLine g b
+    | none =>
     let (query, g) := draw g 8
     if query = 0 then listLine g
     else if query = 1 then mergeLine g
+    else if query = 2 then cheapLine g
     else if k < eager then
       let (o, g) := drawOrder g
       if k = 0 then
@@ -174,8 +209,19 @@ def drawDemands (minOrder : Nat) (roots : List Block) (n : Nat) (seed : UInt64) 
   ((List.range n).foldl step
     ([], { tree := ⟨minOrder, roots.map (·, .free)⟩, seed : Gen })).1
 
+/-- Free leaves over the same roots, split at random, so that what is free lies scattered as
+taking and giving back seldom leaves it. -/
+def drawFree (g : Gen) : List Leaf × Gen :=
+  (List.range 40).foldl (init := (g.tree.config.roots.map (⟨·, false⟩), g)) fun (leaves, g) _ =>
+    let (i, g) := draw g (max 1 leaves.length)
+    match leaves[i]? with
+    | some ⟨⟨o, k + 1⟩, _⟩ =>
+      if k < g.tree.minOrder then (leaves, g)
+      else (⟨⟨o, k⟩, false⟩ :: ⟨⟨o + 2 ^ k, k⟩, false⟩ :: leaves.eraseIdx i, g)
+    | _ => (leaves, g)
+
 /-- Leaves of the tree to rebuild from: all of them in another order, and often one of them
-is lost, doubled, misplaced or marked the other way. -/
+is lost, doubled, misplaced or marked the other way. Sometimes it is another tree, all free. -/
 def drawLeaves (g : Gen) : List Leaf × Gen :=
   let leaves := g.tree.leaves
   let (turn, g) := draw g (max 1 leaves.length)
@@ -183,7 +229,7 @@ def drawLeaves (g : Gen) : List Leaf × Gen :=
   let (back, g) := draw g 2
   let leaves := if back = 0 then leaves else leaves.reverse
   let (i, g) := draw g (max 1 leaves.length)
-  let (kind, g) := draw g 6
+  let (kind, g) := draw g 8
   match kind, leaves[i]? with
   | 0, _ => (leaves.eraseIdx i, g)
   | 1, some l => (l :: leaves, g)
@@ -192,6 +238,7 @@ def drawLeaves (g : Gen) : List Leaf × Gen :=
     (leaves.modify i ({ · with block := ⟨b.offset % offsetLimit, b.order⟩ }), g)
   | 3, _ => (leaves.modify i fun l => { l with held := !l.held }, g)
   | 4, some ⟨⟨o, k + 1⟩, h⟩ => (⟨⟨o, k⟩, h⟩ :: ⟨⟨o + 2 ^ k, k⟩, !h⟩ :: leaves.eraseIdx i, g)
+  | 5, _ | 6, _ => drawFree g
   | _, _ => (leaves, g)
 
 /-- What a list of leaves is refused for. -/
@@ -224,7 +271,7 @@ def printRebuild (g : Gen) : IO Gen := do
     return g
   | .ok tree =>
     IO.println "0"
-    printCalls { g with tree, next := none } 20
+    printCalls { g with tree, next := none, aim := none } 20
 
 /-- One run: a tree with blocks placed, calls on it, and rebuilds of it. -/
 def printRun (minOrder : Nat) (roots : List Block) (orders : List Nat) (count : Nat)

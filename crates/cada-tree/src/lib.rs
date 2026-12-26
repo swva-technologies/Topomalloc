@@ -42,6 +42,28 @@
 //! the kernel. [`BlockTree::splits`] says how many splits that takes, for a caller that
 //! spends something of its own on each. With time to spare, [`BlockTree::plan_merge`] names a merge to make.
 //!
+//! When no free block is large enough, `plan` merges the first region that is wholly free,
+//! however finely it is divided. [`BlockTree::cheapest`] names the block that takes the
+//! fewest merges instead, and [`BlockTree::plan_at`] gives the steps towards that block:
+//!
+//! ```
+//! # use cada_tree::{BlockTree, Extent, Step};
+//! # let mut memory = [0; 100];
+//! # let roots = [Extent { offset: 0, order: 16 }];
+//! # let mut tree = BlockTree::<()>::start(&mut memory, 12, &roots).unwrap();
+//! # fn kernel_does(_: Step) -> bool { true }
+//! let (extent, merges) = tree.cheapest(14).unwrap();
+//! # assert_eq!(merges, 0);
+//! let block = loop {
+//!     let step = tree.plan_at(extent).unwrap();
+//!     assert!(kernel_does(step));
+//!     if let Some(block) = tree.commit(step).unwrap() {
+//!         break block;
+//!     }
+//! };
+//! assert_eq!(block.extent(), extent);
+//! ```
+//!
 //! For a region the caller already owns, [`BlockTree::take`] makes all the steps, and
 //! [`BlockTree::place`] starts a tree with a list of blocks already taken.
 //!
@@ -172,7 +194,8 @@ pub enum TakeError {
 }
 
 /// The step does not fit the tree as it is now: what it takes, splits or merges is
-/// not free, or it splits a smallest block.
+/// not free, or it splits a smallest block. From [`BlockTree::plan_at`]: the block is not
+/// wholly free, or it is no block of the tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NotFree;
 
@@ -340,12 +363,44 @@ impl<'a, T> BlockTree<'a, T> {
         // nothing else writes to it. It is borrowed mutably for the call.
         unsafe { linked::cada_tree_plan(self.memory.as_mut_ptr(), order.into()) };
         self.refused()?;
-        let extent = self.answer();
-        Ok(match self.word(1) {
-            TAKE => Step::Take(extent),
-            SPLIT => Step::Split(extent),
-            _ => Step::Merge(extent),
-        })
+        Ok(self.planned())
+    }
+
+    /// The block of this order that can be made free with the fewest merges, and how many
+    /// that takes. It changes nothing.
+    ///
+    /// No sequence of steps makes a block of this order free with fewer merges unless a
+    /// block is given back. The first block wins among equals. When a free block is large
+    /// enough, this is the first part of the one that [`plan`](Self::plan) uses, and takes no merge.
+    ///
+    /// [`plan_at`](Self::plan_at) gives the steps that take it. This is refused exactly
+    /// when `plan` is.
+    ///
+    /// If merges are needed, it passes over the divided blocks that are wholly free, but
+    /// stops counting in a region that has as many as the best so far.
+    pub fn cheapest(&mut self, order: u32) -> Result<(Extent, u64), TakeError> {
+        // SAFETY: as in `plan`.
+        unsafe { linked::cada_tree_cheapest(self.memory.as_mut_ptr(), order.into()) };
+        self.refused()?;
+        Ok((self.answer(), self.word(1)))
+    }
+
+    /// The next step towards taking exactly this block. It changes nothing.
+    ///
+    /// Committing each step and asking again reaches [`Step::Take`] of this block. The
+    /// steps before it are the splits of the free block around it, or the merges inside it.
+    /// It is refused exactly when a byte of the block is taken, or when the block is not
+    /// aligned to its size, smaller than the smallest block or not inside a root.
+    pub fn plan_at(&mut self, block: Extent) -> Result<Step, NotFree> {
+        // SAFETY: as in `plan`.
+        unsafe {
+            linked::cada_tree_plan_at(self.memory.as_mut_ptr(), block.offset, block.order.into());
+        }
+        if self.word(0) == DONE {
+            Ok(self.planned())
+        } else {
+            Err(NotFree)
+        }
     }
 
     /// Records a step that the kernel has done. The block of a [`Step::Take`] is
@@ -585,6 +640,16 @@ impl<'a, T> BlockTree<'a, T> {
             DONE => Ok(()),
             BAD_ORDER => Err(TakeError::Order),
             _ => Err(TakeError::Exhausted),
+        }
+    }
+
+    /// The step that the last plan answered with.
+    fn planned(&self) -> Step {
+        let extent = self.answer();
+        match self.word(1) {
+            TAKE => Step::Take(extent),
+            SPLIT => Step::Split(extent),
+            _ => Step::Merge(extent),
         }
     }
 
@@ -831,6 +896,80 @@ mod tests {
                 root
             );
         }
+    }
+
+    /// Takes exactly this block, and says how many splits and merges that took.
+    fn taken_at(tree: &mut BlockTree<'_, ()>, at: Extent) -> (Block<()>, u64, u64) {
+        let (mut splits, mut merges) = (0, 0);
+        loop {
+            let step = tree.plan_at(at).unwrap();
+            match step {
+                Step::Take(_) => {}
+                Step::Split(_) => splits += 1,
+                Step::Merge(_) => merges += 1,
+            }
+            if let Some(block) = tree.commit(step).unwrap() {
+                assert_eq!(block.extent(), at);
+                return (block, splits, merges);
+            }
+        }
+    }
+
+    #[test]
+    fn the_cheapest_region_is_merged_and_not_the_first() {
+        let mut memory = Vec::new();
+        let mut tree = started(&mut memory, 0, &[extent(0, 9), extent(512, 9)]);
+        let mut blocks: Vec<_> = core::iter::from_fn(|| tree.take(0).ok()).collect();
+        for block in blocks.drain(..512) {
+            tree.release(block).unwrap();
+        }
+        drop(blocks);
+        // Only the first root is free, and all of it is in single bytes.
+        assert_eq!(tree.cheapest(9), Ok((extent(0, 9), 511)));
+        assert_eq!(tree.cheapest(4), Ok((extent(0, 4), 15)));
+        assert_eq!(tree.cheapest(0), Ok((extent(0, 0), 0)));
+        // Merge most of its upper half, so that one merge is left there.
+        let (upper, splits, merges) = taken_at(&mut tree, extent(256, 8));
+        assert_eq!((splits, merges), (0, 255));
+        tree.release(upper).unwrap();
+        tree.commit(Step::Split(extent(256, 8))).unwrap();
+        // `plan` still starts with the first region.
+        assert_eq!(tree.plan(8), Ok(Step::Merge(extent(0, 1))));
+        assert_eq!(tree.cheapest(8), Ok((extent(256, 8), 1)));
+        let (block, splits, merges) = taken_at(&mut tree, extent(256, 8));
+        assert_eq!((splits, merges), (0, 1));
+        assert_eq!(tree.cheapest(8), Ok((extent(0, 8), 255)));
+        assert_eq!(tree.cheapest(9), Err(TakeError::Exhausted));
+        tree.release(block).unwrap();
+        assert_eq!(tree.cheapest(9), Ok((extent(0, 9), 256)));
+    }
+
+    #[test]
+    fn a_chosen_block_is_taken_or_refused() {
+        let mut memory = Vec::new();
+        let mut tree = started(&mut memory, 1, &[extent(32, 5), extent(64, 3)]);
+        let (block, splits, merges) = taken_at(&mut tree, extent(44, 2));
+        assert_eq!((splits, merges), (3, 0));
+        for wrong in [
+            extent(44, 2),        // taken
+            extent(44, 1),        // inside it
+            extent(40, 3),        // around it
+            extent(45, 1),        // not aligned
+            extent(48, 0),        // below the smallest
+            extent(0, 4),         // below the roots
+            extent(72, 3),        // above them
+            extent(64, 4),        // larger than its root
+            extent(32, 64),       // no order at all
+            extent(64, u32::MAX), // nor this
+            extent(u64::MAX, 1),
+        ] {
+            assert_eq!(tree.plan_at(wrong), Err(NotFree), "{wrong:?}");
+        }
+        assert_eq!(tree.plan_at(extent(64, 3)), Ok(Step::Take(extent(64, 3))));
+        assert_eq!(tree.cheapest(0), Err(TakeError::Order));
+        assert_eq!(tree.cheapest(6), Err(TakeError::Exhausted));
+        tree.release(block).unwrap();
+        assert_eq!(tree.cheapest(5), Ok((extent(32, 5), 3)));
     }
 
     #[test]

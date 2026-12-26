@@ -186,6 +186,59 @@ example (h : nextMerge s = none) (p : Block) : commit s (.merge p) = .error .not
 example (hs : s.Invariant) (hl : s.live = []) (h : nextMerge s = none) :
     start s.config = .ok s := nextMerge_restores hs hl h
 
+-- `plan` merges the lowest region that is wholly free. `cheapest` names instead the block of
+-- an order that can be made free with the fewest merges, and how many. The merges a block needs
+-- are the blocks inside it that are divided. It refuses exactly when `plan` does.
+example (hs : s.Invariant) {k n : Nat} {b : Block} (h : cheapest s k = .ok (b, n)) :
+    s.minOrder ≤ k ∧ b.order = k ∧ s.Available b ∧ s.mergesAt b = n ∧
+      ∀ c : Block, c.order = k → s.Available c → n ≤ s.mergesAt c := by
+  have := cheapest_spec hs k
+  rwa [h] at this
+example (hs : s.Invariant) (k : Nat) (r : Refusal) :
+    cheapest s k = .error r ↔ plan s k = .error r := cheapest_refuses_iff hs k r
+
+-- Fewer merges are not possible: whatever steps are made, in any number and of any kind but a
+-- release, there is no free block of that order or a larger one before as many merges.
+example (hs : s.Invariant) {k n : Nat} {b : Block} (h : cheapest s k = .ok (b, n))
+    {steps : List Step} (hr : ∀ step ∈ steps, step.isRelease = false)
+    (hc : steps.foldlM commit s = .ok s') {f : Block} (hf : f ∈ s'.free) (hk : k ≤ f.order) :
+    n ≤ merges steps := cheapest_least hs h hr hc hf hk
+
+-- `stepAt` leads to one chosen block. There is a step exactly when no byte of the block is
+-- live and the block is one the tree can have, and it can be made. It takes the block, or it
+-- brings the block nearer: a merge is always one of those that the block needs.
+example (hs : s.Invariant) (b : Block) :
+    (∃ step, stepAt s b = .ok step) ↔ s.Available b ∧ s.minOrder ≤ b.order :=
+  stepAt_isOk_iff hs b
+example (hs : s.Invariant) {b : Block} {step : Step} (h : stepAt s b = .ok step) :
+    ∃ s', commit s step = .ok s' ∧
+      ((step = .take b ∧ s.mergesAt b = 0) ∨
+        ((step.isMerge = true ∨ ∃ a, step = .split a) ∧ s'.live = s.live ∧
+          s.mergesAt b = s'.mergesAt b + merges [step])) := by
+  obtain ⟨s', h1, h2⟩ := stepAt_progress hs h
+  exact ⟨s', h1, h2.imp (fun h => ⟨h.1, h.2.1⟩) fun h => ⟨h.1, h.2.1, h.2.2.2⟩⟩
+
+-- So the loop for the cheapest block, whatever the kernel answers, ends within the bound that
+-- `take` has. It takes that block with exactly the merges named, or the kernel refused a step and
+-- no live block changed.
+example {κ : Type} (call : κ → Step → κ × Bool) (x : κ) (hs : s.Invariant) {k n : Nat}
+    {b : Block} (h : cheapest s k = .ok (b, n)) :
+    let d := driveAt call b (s.config.stepBound k) x s
+    d.trace.length ≤ s.config.stepBound k ∧ merges d.trace ≤ n ∧
+      match d.result with
+      | .ok c => c = b ∧ d.state.live.Perm (b :: s.live) ∧ merges d.trace = n
+      | .error (.failed step) => (∃ y y', call y step = (y', false)) ∧ d.state.live = s.live
+      | .error _ => False := cheapest_drive call x hs h
+
+-- It composes with a kernel model as `drive` does.
+example {κ : Type} (call : κ → Step → κ × Bool) (R : State → κ → Prop)
+    (accepted : ∀ {s s' x x' step}, s.Invariant → R s x → commit s step = .ok s' →
+      call x step = (x', true) → R s' x')
+    (refused : ∀ {s x x' step}, s.Invariant → R s x → call x step = (x', false) → R s x')
+    (b : Block) (fuel : Nat) {x : κ} (hs : s.Invariant) (h : R s x) :
+    R (driveAt call b fuel x s).state (driveAt call b fuel x s).kernel :=
+  driveAt_simulates call R accepted refused b hs h
+
 -- What dividing blocks costs a caller that keeps something for each block. Every block
 -- there is, whole or divided, is in `blocks`: any two are nested or disjoint, and a
 -- divided block has two more in it.
@@ -320,6 +373,13 @@ example (o : UInt64) :
   take_eq p o
 example : BlockTree.exec p.state .planMerge = ((planMerge p).state, (planMerge p).planMergeReply) :=
   planMerge_eq p
+
+-- The cheapest block, and the steps towards a chosen one. Neither changes the tree.
+example (o : UInt64) : (cheapest p o).state = p.state ∧
+    BlockTree.cheapest p.state o.toNat = (cheapest p o).cheapestReply := cheapest_eq p o
+example (off ord : UInt64) : (stepAt p off ord).state = p.state ∧
+    BlockTree.stepAt p.state ⟨off.toNat, ord.toNat⟩ = (stepAt p off ord).stepReply :=
+  stepAt_eq p off ord
 
 -- Admission: the caller gives the number of blocks it wants of each order, and the
 -- answer is the specification's for every list with those numbers. The call only reads.

@@ -264,6 +264,48 @@ theorem findRoot_spec {m : Mem} (h : Wf m) (off r : UInt64) (hr : r.toNat ≤ co
     rw [findRoot, dite_eq_right hr0]
     exact ⟨hr, fun h' => absurd h' hr', fun _ s h1 h2 => by omega⟩
 
+/-- Where a block of order `ord` would be in root `r`, which contains its offset: the number
+of its node. -/
+theorem Wf.nodeOf {m : Mem} (h : Wf m) {r : Nat} (hr : r < count m) {off ord : UInt64}
+    (hc : Contains m r off.toNat)
+    (h1 : m.read 4 ≤ ord ∧ ord - m.read 4 ≤ m.read (7 + 3 * r)) :
+    (ord - m.read 4).toNat = ord.toNat - minOf m ∧
+    ((off - m.read (6 + 3 * r)) >>> ord).toNat = (off.toNat - offsetOf m r) / 2 ^ ord.toNat ∧
+    (off.toNat - offsetOf m r) / 2 ^ ord.toNat < 2 ^ (levelOf m r - (ord.toNat - minOf m)) ∧
+    (single (m.read (7 + 3 * r) - (ord - m.read 4)) + (off - m.read (6 + 3 * r)) >>> ord).toNat =
+      2 ^ (levelOf m r - (ord.toNat - minOf m)) + (off.toNat - offsetOf m r) / 2 ^ ord.toNat := by
+  have ho := h.order _ hr
+  have hl := (h.room _ hr).level
+  have h1a : minOf m ≤ ord.toNat := h1.1
+  have ek : (ord - m.read 4).toNat = ord.toNat - minOf m := toNat_sub h1.1
+  have hk : ord.toNat - minOf m ≤ levelOf m r := by rw [← ek]; exact h1.2
+  have hxo : m.read (6 + 3 * r) ≤ off := hc.1
+  have eq : ((off - m.read (6 + 3 * r)) >>> ord).toNat =
+      (off.toNat - offsetOf m r) / 2 ^ ord.toNat := by
+    rw [toNat_shr (by omega), toNat_sub hxo]; rfl
+  have hn : (off.toNat - offsetOf m r) / 2 ^ ord.toNat <
+      2 ^ (levelOf m r - (ord.toNat - minOf m)) := by
+    refine Nat.div_lt_of_lt_mul ?_
+    rw [← Nat.pow_add, show ord.toNat + (levelOf m r - (ord.toNat - minOf m)) =
+      levelOf m r + minOf m by omega]
+    have := hc.1; have := hc.2; have := Nat.two_pow_pos (levelOf m r + minOf m); omega
+  have e1 : (m.read (7 + 3 * r) - (ord - m.read 4)).toNat =
+      levelOf m r - (ord.toNat - minOf m) := by rw [toNat_sub h1.2, ek]; rfl
+  have : 2 ^ (levelOf m r - (ord.toNat - minOf m)) ≤ 2 ^ 30 :=
+    Nat.pow_le_pow_right (by decide) (by omega)
+  refine ⟨ek, eq, hn, ?_⟩
+  rw [UInt64.toNat_add, toNat_single (by omega), e1, eq]; omega
+
+/-- That node is in the tree. -/
+theorem Wf.inTree {m : Mem} (h : Wf m) {r : Nat} (hr : r < count m) {off ord : UInt64}
+    (hc : Contains m r off.toNat)
+    (h1 : m.read 4 ≤ ord ∧ ord - m.read 4 ≤ m.read (7 + 3 * r)) :
+    InTree (single (m.read (7 + 3 * r) - (ord - m.read 4)) +
+      (off - m.read (6 + 3 * r)) >>> ord).toNat (ord - m.read 4).toNat (levelOf m r) := by
+  obtain ⟨e1, -, e3, e4⟩ := h.nodeOf hr hc h1
+  refine ⟨h1.2, ?_⟩
+  rw [e4, e1, Nat.pow_succ]; omega
+
 /-! ## Making a step -/
 
 /-- The status of a step that does not fit. -/
@@ -274,7 +316,6 @@ theorem findRoot_spec {m : Mem} (h : Wf m) (off r : UInt64) (hr : r.toNat ≤ co
     (kind off ord : UInt64) (hc : Contains m r.toNat off.toNat) : Mem :=
   have ha := h.row hr
   have hs : 4 ≤ m.size := by omega
-  have ho := h.order _ hr
   have hm := h.room _ hr
   let x := m.get (row r) (by omega)
   let l := m.get (row r + 1) (by omega)
@@ -287,29 +328,11 @@ theorem findRoot_spec {m : Mem} (h : Wf m) (off r : UInt64) (hr : r.toNat ≤ co
       let j := single (l - k) + q
       have el : l.toNat = levelOf m r.toNat := by simp only [l, Mem.get_eq, ha.2.1]; rfl
       have ea : a.toNat = baseOf m r.toNat := by simp only [a, Mem.get_eq, ha.2.2.1]; rfl
-      have en : mn.toNat = minOf m := by simp [mn, minOf]
-      have ek : k.toNat = ord.toNat - minOf m := by rw [← en]; exact toNat_sub h1.1
-      have hk : k.toNat ≤ l.toNat := h1.2
-      have hmn : mn.toNat ≤ ord.toNat := h1.1
       have hr1 : Room m a.toNat l.toNat := by rw [ea, el]; exact hm
       have hj : InTree j.toNat k.toNat l.toNat := by
-        have hl := hm.level
-        have e1 : (l - k).toNat = l.toNat - k.toNat := toNat_sub h1.2
-        have hx : x.toNat = offsetOf m r.toNat := by simp only [x, Mem.get_eq, ha.1]; rfl
-        have hxo : x ≤ off := by rw [UInt64.le_iff_toNat_le, hx]; exact hc.1
-        have eq : q.toNat = (off.toNat - x.toNat) / 2 ^ ord.toNat := by
-          simp only [q]; rw [toNat_shr (by omega), toNat_sub hxo]
-        have hq : q.toNat < 2 ^ (l.toNat - k.toNat) := by
-          rw [eq]; refine Nat.div_lt_of_lt_mul ?_
-          rw [← Nat.pow_add, show ord.toNat + (l.toNat - k.toNat) = levelOf m r.toNat + minOf m by omega]
-          have h1 := hc.1; have h2 := hc.2; have := Nat.two_pow_pos (levelOf m r.toNat + minOf m)
-          omega
-        have : 2 ^ (l.toNat - k.toNat) ≤ 2 ^ 30 := Nat.pow_le_pow_right (by decide) (by omega)
-        refine ⟨hk, ?_⟩
-        have e2 : (single (l - k)).toNat = 2 ^ (l.toNat - k.toNat) := by
-          rw [toNat_single (by omega), e1]
-        simp only [j]
-        rw [UInt64.toNat_add, e2, Nat.pow_succ]; omega
+        rw [el]
+        simp only [j, k, q, l, mn, x, Mem.get_eq, ha.1, ha.2.1, UInt64.reduceToNat] at h1 ⊢
+        exact h.inTree hr hc h1
       if fits m a j k l kind hr1 hj then
         let m' := refresh (edit m a j k l kind hr1 hj) a j k l
           (by have : (edit m a j k l kind hr1 hj).size = m.size := edit_size ..
@@ -418,11 +441,8 @@ theorem commitIn_spec {m : Mem} (h : Wf m) (r : UInt64) (hr : r.toNat < count m)
   split
   next h1 =>
     have h1a : minOf m ≤ ord.toNat := h1.1
-    have ek : (ord - m.read 4).toNat = ord.toNat - minOf m := toNat_sub h1.1
+    obtain ⟨ek, eq, hn, ej⟩ := h.nodeOf hr hc h1
     have hk : ord.toNat - minOf m ≤ levelOf m r.toNat := by rw [← ek]; exact h1.2
-    have eq : ((off - m.read (6 + 3 * r.toNat)) >>> ord).toNat =
-        (off.toNat - offsetOf m r.toNat) / 2 ^ ord.toNat := by
-      rw [toNat_shr (by omega), toNat_sub hxo, ex]
     have hoff := hc.1
     split
     next h2 =>
@@ -430,25 +450,11 @@ theorem commitIn_spec {m : Mem} (h : Wf m) (r : UInt64) (hr : r.toNat < count m)
       rw [UInt64.toNat_shiftLeft, Nat.mod_eq_of_lt (show ord.toNat < 64 by omega), toNat_sub hxo,
         eq, ex, Nat.shiftLeft_eq, Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.div_mul_le_self ..)
           (Nat.lt_of_le_of_lt (Nat.sub_le ..) off.toNat_lt))] at h2'
-      generalize hq : (off.toNat - offsetOf m r.toNat) / 2 ^ ord.toNat = n at h2' eq
-      have hn : n < 2 ^ (levelOf m r.toNat - (ord.toNat - minOf m)) := by
-        rw [← hq]; refine Nat.div_lt_of_lt_mul ?_
-        rw [← Nat.pow_add, show ord.toNat + (levelOf m r.toNat - (ord.toNat - minOf m)) =
-          levelOf m r.toNat + minOf m by omega]
-        have := hc.2; have := Nat.two_pow_pos (levelOf m r.toNat + minOf m); omega
+      generalize (off.toNat - offsetOf m r.toNat) / 2 ^ ord.toNat = n at h2' eq hn ej
       have eb : (⟨off.toNat, ord.toNat⟩ : Block) =
           ⟨offsetOf m r.toNat + n * 2 ^ (ord.toNat - minOf m + minOf m),
             ord.toNat - minOf m + minOf m⟩ := by
         rw [Nat.sub_add_cancel h1a]; congr 1; omega
-      have ej : (single (m.read (7 + 3 * r.toNat) - (ord - m.read 4)) +
-          (off - m.read (6 + 3 * r.toNat)) >>> ord).toNat =
-          2 ^ (levelOf m r.toNat - (ord.toNat - minOf m)) + n := by
-        have hl := hm.level
-        have e1 : (m.read (7 + 3 * r.toNat) - (ord - m.read 4)).toNat =
-            levelOf m r.toNat - (ord.toNat - minOf m) := by rw [toNat_sub h1.2, ek, el]
-        have : 2 ^ (levelOf m r.toNat - (ord.toNat - minOf m)) ≤ 2 ^ 30 :=
-          Nat.pow_le_pow_right (by decide) (by omega)
-        rw [UInt64.toNat_add, toNat_single (by omega), e1, eq]; omega
       rcases locate (m₀ := minOf m) (x := offsetOf m r.toNat) hh hm.level hk hn with
         ⟨s, c, hf⟩ | ⟨h0, hu⟩
       · have hu := hf.update ((stepOf kind ⟨off.toNat, ord.toNat⟩).apply (minOf m))

@@ -15,24 +15,25 @@ namespace Cada.Core.BlockTree
 
 open Cada.BlockTree (Tree State)
 
-/-- A node's number and level in one word, which is never 0 above level 0. -/
+/-- A node's number and, above it, its level or another small number, in one word. It is 0
+only if both are. -/
 @[inline] def pack (j k : UInt64) : UInt64 := j + (k <<< 32)
 
-/-- The level in such a word. -/
-@[inline] def packedLevel (w : UInt64) : UInt64 := w >>> 32
+/-- What is above the number in such a word. -/
+@[inline] def packedHigh (w : UInt64) : UInt64 := w >>> 32
 
-/-- The number in such a word. -/
-@[inline] def packedNode (w : UInt64) : UInt64 := w &&& 0xffffffff
+/-- The node's number in such a word. -/
+@[inline] def packedLow (w : UInt64) : UInt64 := w &&& 0xffffffff
 
-theorem pack_spec {j k : UInt64} (hj : j.toNat < 2 ^ 32) (hk : k.toNat ≤ 30) :
-    packedLevel (pack j k) = k ∧ packedNode (pack j k) = j ∧ (0 < k.toNat → pack j k ≠ 0) := by
+theorem pack_spec {j k : UInt64} (hj : j.toNat < 2 ^ 32) (hk : k.toNat < 2 ^ 32) :
+    packedHigh (pack j k) = k ∧ packedLow (pack j k) = j ∧ (0 < k.toNat → pack j k ≠ 0) := by
   have e : (pack j k).toNat = j.toNat + k.toNat * 2 ^ 32 := by
     unfold pack
     rw [UInt64.toNat_add, UInt64.toNat_shiftLeft, Nat.shiftLeft_eq]
     simp only [UInt64.reduceToNat, Nat.reduceMod]; omega
   refine ⟨UInt64.toNat_inj.mp ?_, UInt64.toNat_inj.mp ?_, fun h h0 => ?_⟩
-  · unfold packedLevel; rw [toNat_shr (by decide), e]; simp only [UInt64.reduceToNat]; omega
-  · unfold packedNode
+  · unfold packedHigh; rw [toNat_shr (by decide), e]; simp only [UInt64.reduceToNat]; omega
+  · unfold packedLow
     rw [UInt64.toNat_and, e, show (0xffffffff : UInt64).toNat = 2 ^ 32 - 1 by decide,
       Nat.and_two_pow_sub_one_eq_mod]
     omega
@@ -76,9 +77,9 @@ abbrev MergeLeft (m : Mem) (a l mn x : Nat) : Nat → Nat → Nat → Option Blo
 /-- What a packed word means: the block of that node. -/
 def Means (l mn x : Nat) (w : UInt64) : Option Block → Prop
   | none => w = 0
-  | some b => w ≠ 0 ∧ (packedLevel w).toNat ≤ l ∧ 2 ^ (l - (packedLevel w).toNat) ≤ (packedNode w).toNat ∧
-      b.order = (packedLevel w).toNat + mn ∧
-      b.offset + 2 ^ (l + mn) = x + (packedNode w).toNat * 2 ^ ((packedLevel w).toNat + mn)
+  | some b => w ≠ 0 ∧ (packedHigh w).toNat ≤ l ∧ 2 ^ (l - (packedHigh w).toNat) ≤ (packedLow w).toNat ∧
+      b.order = (packedHigh w).toNat + mn ∧
+      b.offset + 2 ^ (l + mn) = x + (packedLow w).toNat * 2 ^ ((packedHigh w).toNat + mn)
 
 /-- Without a wholly free region above level 0 there is no merge. -/
 theorem firstMerge_region {mn : Nat} (s : Tree) : ∀ {y k : Nat}, s.WellFormed 0 k →
@@ -149,7 +150,7 @@ theorem mergeIn_spec {m : Mem} {mn x : Nat} (a l : UInt64) (h : Room m a.toNat l
       rw [mergeIn, dite_eq_right hup]
       refine (dite_eq_left hk).symm ▸ (ite_eq_left hc).symm ▸ ?_
       have hp : j.toNat < 2 ^ 32 := by have := hj.small h.level; omega
-      obtain ⟨p1, p2, p3⟩ := pack_spec hp hl
+      obtain ⟨p1, p2, p3⟩ := pack_spec hp (Nat.lt_of_le_of_lt hl (by decide))
       obtain ⟨q1, q2, q3⟩ := hr.place
       simp only [Tree.firstMerge, Option.some_or, Means, p1, p2]
       exact ⟨p3 hk', q1, q3, trivial, q2⟩
@@ -209,6 +210,31 @@ theorem mergeIn_spec {m : Mem} {mn x : Nat} (a l : UInt64) (h : Room m a.toNat l
 
 /-! ## Over the roots -/
 
+/-- The offset of node `j`, of level `k`, in a root of level `l` at `x`. -/
+@[inline] def nodeOffset (x l j k mn : UInt64) : UInt64 := x + ((j - single (l - k)) <<< (k + mn))
+
+theorem nodeOffset_eq {x l j k mn : UInt64} {y : Nat} (hl : l.toNat ≤ 30)
+    (ho : l.toNat + mn.toNat ≤ 63) (hk : k.toNat ≤ l.toNat) (hj : 2 ^ (l.toNat - k.toNat) ≤ j.toNat)
+    (hy : y + 2 ^ (l.toNat + mn.toNat) = x.toNat + j.toNat * 2 ^ (k.toNat + mn.toNat))
+    (hb : y < 2 ^ 64) :
+    (nodeOffset x l j k mn).toNat = y ∧ (k + mn).toNat = k.toNat + mn.toNat := by
+  have eo : (k + mn).toNat = k.toNat + mn.toNat := by rw [UInt64.toNat_add]; omega
+  have e1 : (l - k).toNat = l.toNat - k.toNat := toNat_sub hk
+  have e2 : (j - single (l - k)).toNat = j.toNat - 2 ^ (l.toNat - k.toNat) := by
+    have := toNat_single (c := l - k) (by omega)
+    rw [toNat_sub (by rw [UInt64.le_iff_toNat_le, this, e1]; exact hj), this, e1]
+  obtain ⟨d, hd⟩ := Nat.exists_eq_add_of_le hj
+  have hpw : 2 ^ (l.toNat - k.toNat) * 2 ^ (k.toNat + mn.toNat) = 2 ^ (l.toNat + mn.toNat) := by
+    rw [← Nat.pow_add]; congr 1; omega
+  have hoff : y = x.toNat + d * 2 ^ (k.toNat + mn.toNat) := by
+    rw [hd, Nat.add_mul, hpw] at hy; omega
+  refine ⟨?_, eo⟩
+  unfold nodeOffset
+  rw [UInt64.toNat_add, UInt64.toNat_shiftLeft, eo, e2, Nat.shiftLeft_eq, hd,
+    Nat.add_sub_cancel_left, Nat.mod_eq_of_lt (show k.toNat + mn.toNat < 64 by omega),
+    Nat.mod_eq_of_lt (show d * 2 ^ (k.toNat + mn.toNat) < 2 ^ 64 by omega), hoff]
+  exact Nat.mod_eq_of_lt (by omega)
+
 /-- Answers with the first merge in the roots from `r` on. -/
 def mergeFrom (m : Mem) (h : Wf m) (r : UInt64) : Mem :=
   have hs : 5 < m.size := by have := h.table; omega
@@ -222,9 +248,10 @@ def mergeFrom (m : Mem) (h : Wf m) (r : UInt64) : Mem :=
       ⟨Nat.le_refl _, by rw [Nat.sub_self]; decide⟩
     if w = 0 then mergeFrom m h (r + 1)
     else
-      let o := packedLevel w + m.get 4 (by simp; omega)
+      let o := packedHigh w + m.get 4 (by simp; omega)
       answer m (by omega) 2
-        (m.get (row r) (by omega) + ((packedNode w - single (l - packedLevel w)) <<< o)) o
+        (nodeOffset (m.get (row r) (by omega)) l (packedLow w) (packedHigh w)
+          (m.get 4 (by simp; omega))) o
   else status m (by omega) 3
 termination_by (count m) - r.toNat
 decreasing_by
@@ -288,46 +315,27 @@ theorem mergeFrom_spec {m : Mem} (h : Wf m) (r : UInt64) :
       rw [hf] at hsp
       simp only
       obtain ⟨-, h1, h2, h3, h4⟩ := hsp
-      change (packedLevel w).toNat ≤ _ at h1
-      change 2 ^ (_ - (packedLevel w).toNat) ≤ (packedNode w).toNat at h2
-      change _ = (packedLevel w).toNat + _ at h3
-      change _ = _ + (packedNode w).toNat * 2 ^ ((packedLevel w).toNat + _) at h4
+      change (packedHigh w).toNat ≤ _ at h1
+      change 2 ^ (_ - (packedHigh w).toNat) ≤ (packedLow w).toNat at h2
+      change _ = (packedHigh w).toNat + _ at h3
+      change _ = _ + (packedLow w).toNat * 2 ^ ((packedHigh w).toNat + _) at h4
       refine ⟨_, _, (by rw [mergeFrom, dite_eq_left hr]; exact ite_eq_right hw), ?_⟩
       have ho := h.order _ hr'
       have hb := h.below hr'
       have hl := hm.level
       have e4 : (m.get 4 (by simp; omega)).toNat = minOf m := by rw [Mem.get_eq]; rfl
-      have eo : (packedLevel w + m.get 4 (by simp; omega)).toNat =
-          (packedLevel w).toNat + minOf m := by rw [UInt64.toNat_add, e4]; omega
       have ex : (m.get (row r) (by omega)).toNat = offsetOf m r.toNat := by
         rw [Mem.get_eq, ha.1]; rfl
-      have e1 : (l - packedLevel w).toNat = levelOf m r.toNat - (packedLevel w).toNat := by
-        rw [toNat_sub (by rw [UInt64.le_iff_toNat_le, el]; exact h1), el]
-      have e2 : (packedNode w - single (l - packedLevel w)).toNat =
-          (packedNode w).toNat - 2 ^ (levelOf m r.toNat - (packedLevel w).toNat) := by
-        have := toNat_single (c := l - packedLevel w) (by omega)
-        rw [toNat_sub (by rw [UInt64.le_iff_toNat_le, this, e1]; exact h2), this, e1]
-      obtain ⟨d, hd⟩ := Nat.exists_eq_add_of_le h2
-      have hpw : 2 ^ (levelOf m r.toNat - (packedLevel w).toNat) *
-          2 ^ ((packedLevel w).toNat + minOf m) = 2 ^ (levelOf m r.toNat + minOf m) := by
-        rw [← Nat.pow_add]; congr 1; omega
-      have hoff : b.offset = offsetOf m r.toNat + d * 2 ^ ((packedLevel w).toNat + minOf m) := by
-        rw [hd, Nat.add_mul, hpw] at h4; omega
-      obtain ⟨g1, -⟩ := Cada.BlockTree.Tree.firstMerge_step _ (wellFormed_shift (m₀ := minOf m) _ (h.holds _ hr').fits) (h.dvd hr') hf
-      have g2 := g1.2.1
+      have g2 := (Cada.BlockTree.Tree.firstMerge_step _ (wellFormed_shift (m₀ := minOf m) _
+        (h.holds _ hr').fits) (h.dvd hr') hf).1.2.1
       have := Nat.two_pow_pos b.order
-      have e5 : ((packedNode w - single (l - packedLevel w)) <<<
-          (packedLevel w + m.get 4 (by simp; omega))).toNat =
-          d * 2 ^ ((packedLevel w).toNat + minOf m) := by
-        rw [UInt64.toNat_shiftLeft, eo, Nat.mod_eq_of_lt (show (packedLevel w).toNat + minOf m < 64 by omega), e2, Nat.shiftLeft_eq, hd,
-          Nat.add_sub_cancel_left]
-        exact Nat.mod_eq_of_lt (by omega)
+      obtain ⟨g3, g4⟩ := nodeOffset_eq (x := m.get (row r) (by omega)) (l := l)
+        (j := packedLow w) (k := packedHigh w) (mn := m.get 4 (by simp; omega)) (y := b.offset)
+        (by omega) (by omega) (by rw [el]; exact h1) (by rw [el]; exact h2)
+        (by rw [el, e4, ex]; exact h4) (by omega)
       obtain ⟨bo, bk⟩ := b
-      simp only at hoff h3 g2 this
       simp only [Block.mk.injEq]
-      refine ⟨?_, by rw [eo]; exact h3⟩
-      rw [UInt64.toNat_add, ex, e5, hoff]
-      exact (Nat.mod_eq_of_lt (by omega)).symm
+      exact ⟨g3.symm, by rw [g4, e4]; exact h3⟩
   | case3 r hs' hr =>
     have hr' : ¬ r.toNat < count m := by simpa [count, UInt64.lt_iff_toNat_lt] using hr
     rw [show count m - r.toNat = 0 by omega]

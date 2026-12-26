@@ -9,28 +9,32 @@ over a tree in order of offset, in a loop: down to a lower half, and from a
 node that is done across to the upper half beside it or up to its parent. The node's
 number says where the walk is, so it needs no stack.
 
-`Rest` is what such a walk still has to do once a node is done, and `walkLeft` is why
-the walk ends.
+`RestFrom` is what such a walk still has to do once a node is done, and `walkLeft` is why
+the walk ends. `Rest` is for a walk from the top of the tree.
 -/
 
 namespace Cada.Core.BlockTree
 
 open Cada.BlockTree (Tree)
 
-/-- What is left when node `j`, of level `k` and offset `y`, is done: `f` of every
-upper half beside the way from it to the top, joined by `op`. -/
-inductive Rest {α : Type} (m : Mem) (a l mn x : Nat) (f : Nat → Nat → Tree → α)
+/-- What is left when node `j`, of level `k` and offset `y`, is done, in a walk from node `i`,
+of level `l` and offset `x`: `f` of every upper half beside the way from node `j` to node
+`i`, joined by `op`. -/
+inductive RestFrom {α : Type} (i : Nat) (m : Mem) (a l mn x : Nat) (f : Nat → Nat → Tree → α)
     (op : α → α → α) (e : α) : Nat → Nat → Nat → α → Prop
-  /-- Nothing is left at the top. -/
-  | top : Rest m a l mn x f op e 1 l x e
+  /-- Nothing is left at the node where the walk began. -/
+  | top : RestFrom i m a l mn x f op e i l x e
   /-- After a lower half, the upper half and what is left after both. -/
-  | lower {j k y n v} (h : Rest m a l mn x f op e j (k + 1) y n) (hv : Holds m a (2 * j + 1) k v) :
-    Rest m a l mn x f op e (2 * j) k y (op (f k (y + 2 ^ (k + mn)) v) n)
+  | lower {j k y n v} (h : RestFrom i m a l mn x f op e j (k + 1) y n) (hv : Holds m a (2 * j + 1) k v) :
+    RestFrom i m a l mn x f op e (2 * j) k y (op (f k (y + 2 ^ (k + mn)) v) n)
   /-- After an upper half, what is left after both. -/
-  | upper {j k y n} (h : Rest m a l mn x f op e j (k + 1) y n) :
-    Rest m a l mn x f op e (2 * j + 1) k (y + 2 ^ (k + mn)) n
+  | upper {j k y n} (h : RestFrom i m a l mn x f op e j (k + 1) y n) :
+    RestFrom i m a l mn x f op e (2 * j + 1) k (y + 2 ^ (k + mn)) n
 
-variable {α : Type} {m : Mem} {a l mn x : Nat} {f : Nat → Nat → Tree → α} {op : α → α → α} {e : α}
+/-- What is left in a walk from the top of the tree. -/
+abbrev Rest {α : Type} := @RestFrom α 1
+
+variable {α : Type} {i : Nat} {m : Mem} {a l mn x : Nat} {f : Nat → Nat → Tree → α} {op : α → α → α} {e : α}
 
 /-- A node's offset, from its number. -/
 theorem Rest.place {j k y : Nat} {n : α} (h : Rest m a l mn x f op e j k y n) :
@@ -52,18 +56,25 @@ theorem Rest.place {j k y : Nat} {n : α} (h : Rest m a l mn x f op e j k y n) :
     refine ⟨by omega, ?_, by rw [ps k h1]; omega⟩
     rw [Nat.add_mul, Nat.mul_comm 2 j, Nat.mul_assoc]; omega
 
-/-- At the top nothing is left. -/
-theorem Rest.done {j k y : Nat} {n : α} (h : Rest m a l mn x f op e j k y n) (hk : l ≤ k) :
-    n = e := by
+theorem RestFrom.level {j k y : Nat} {n : α} (h : RestFrom i m a l mn x f op e j k y n) :
+    k ≤ l := by
+  induction h with
+  | top => exact Nat.le_refl _
+  | lower _ _ ih => omega
+  | upper _ ih => omega
+
+/-- Where the walk began nothing is left. -/
+theorem RestFrom.done {j k y : Nat} {n : α} (h : RestFrom i m a l mn x f op e j k y n)
+    (hk : l ≤ k) : n = e := by
   cases h with
   | top => rfl
-  | lower h _ => have := h.place.1; omega
-  | upper h => have := h.place.1; omega
+  | lower h _ => have := h.level; omega
+  | upper h => have := h.level; omega
 
 /-- From a lower half the walk goes on in the upper half. -/
-theorem Rest.across {j k y : Nat} {n : α} (h : Rest m a l mn x f op e j k y n) (hk : k < l)
+theorem RestFrom.across {j k y : Nat} {n : α} (h : RestFrom i m a l mn x f op e j k y n) (hk : k < l)
     (hj : j % 2 = 0) : ∃ v n', Holds m a (j + 1) k v ∧
-      Rest m a l mn x f op e (j + 1) k (y + 2 ^ (k + mn)) n' ∧
+      RestFrom i m a l mn x f op e (j + 1) k (y + 2 ^ (k + mn)) n' ∧
       n = op (f k (y + 2 ^ (k + mn)) v) n' := by
   cases h with
   | top => omega
@@ -71,8 +82,8 @@ theorem Rest.across {j k y : Nat} {n : α} (h : Rest m a l mn x f op e j k y n) 
   | upper h => omega
 
 /-- From an upper half it goes up. -/
-theorem Rest.up {j k y : Nat} {n : α} (h : Rest m a l mn x f op e j k y n) (hk : k < l)
-    (hj : ¬ j % 2 = 0) : ∃ y', Rest m a l mn x f op e (j / 2) (k + 1) y' n := by
+theorem RestFrom.up {j k y : Nat} {n : α} (h : RestFrom i m a l mn x f op e j k y n) (hk : k < l)
+    (hj : ¬ j % 2 = 0) : ∃ y', RestFrom i m a l mn x f op e (j / 2) (k + 1) y' n := by
   cases h with
   | top => omega
   | lower h hv => omega
