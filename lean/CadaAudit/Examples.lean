@@ -88,6 +88,17 @@ def empty : BlockTree.State := ⟨12, [(⟨0, 20⟩, .free)]⟩
 #guard BlockTree.splits empty [⟨0, 20⟩, ⟨1, 12⟩] = .error .exhausted
 #guard BlockTree.splits empty [⟨0, 11⟩] = .error .badOrder
 
+-- A tree comes back from its leaves in any order. A leaf that is lost, listed twice or too
+-- small is refused.
+#guard
+  let s := (takes empty [12, 19, 14]).2
+  let c := BlockTree.State.config s
+  let l := s.leaves
+  BlockTree.fromBlocks c l.reverse = .ok s &&
+    BlockTree.fromBlocks c l.tail = .error .gap &&
+    BlockTree.fromBlocks c (l.take 1 ++ l) = .error .badLeaf &&
+    BlockTree.fromBlocks c (⟨⟨0, 11⟩, true⟩ :: l.tail) = .error .badLeaf
+
 /-! ## Pool -/
 
 #guard

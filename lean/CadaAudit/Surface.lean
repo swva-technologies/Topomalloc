@@ -241,6 +241,44 @@ example {κ : Type} (call : κ → Step → κ × Bool) (x : κ) (hs : s.Invaria
       ((∃ b, r.result = .ok b ∧ b.order = d.order ∧ splits r.state rest = .ok m) ∨
         ∃ step, r.result = .error (.failed step) ∧ splits r.state (d :: rest) = .ok m) :=
   splits_drive call x hs h
+
+-- A tree can be made again from its leaves, the blocks that are not divided. A list is
+-- accepted exactly when its blocks are aligned, inside the roots, no smaller than the smallest
+-- block, do not overlap, and cover the roots.
+example (c : Config) (leaves : List Leaf) :
+    (∃ s, fromBlocks c leaves = .ok s) ↔ c.Valid ∧
+      (∀ l ∈ leaves, l.block.Aligned ∧ c.minOrder ≤ l.block.order ∧
+        ∃ r ∈ c.roots, l.block.Inside r) ∧
+      (leaves.map (·.block)).Pairwise Block.Disjoint ∧
+      ∀ r ∈ c.roots, ∀ x, r.offset ≤ x → x < r.stop →
+        ∃ l ∈ leaves, l.block.offset ≤ x ∧ x < l.block.stop := by
+  rw [fromBlocks_accepts_iff]
+  constructor
+  · intro h
+    refine ⟨h.valid, fun l hl => h.place _ (List.mem_map_of_mem hl), h.apart, fun r hr x h1 h2 => ?_⟩
+    obtain ⟨b, hb, h3⟩ := h.cover r hr x h1 h2
+    obtain ⟨l, hl, rfl⟩ := List.mem_map.mp hb
+    exact ⟨l, hl, h3⟩
+  · intro ⟨h1, h2, h3, h4⟩
+    refine ⟨h1, fun b hb => ?_, h3, fun r hr x h5 h6 => ?_⟩
+    · obtain ⟨l, hl, rfl⟩ := List.mem_map.mp hb
+      exact h2 l hl
+    · obtain ⟨l, hl, h7⟩ := h4 r hr x h5 h6
+      exact ⟨l.block, List.mem_map_of_mem hl, h7⟩
+
+-- The new tree has exactly the listed blocks, the held ones live and the others free.
+example {c : Config} {leaves : List Leaf} {s : State} (h : fromBlocks c leaves = .ok s) :
+    s.Invariant ∧ s.config = c ∧
+      s.live.Perm ((leaves.filter (·.held = true)).map (·.block)) ∧
+      s.free.Perm ((leaves.filter (·.held = false)).map (·.block)) := fromBlocks_spec h
+
+-- The leaves of a tree, in any order, give that tree back, because no two trees over the same
+-- roots have the same leaves.
+example (hs : s.Invariant) {leaves : List Leaf}
+    (h : leaves.Perm (s.live.map (⟨·, true⟩) ++ s.free.map (⟨·, false⟩))) :
+    fromBlocks s.config leaves = .ok s := fromBlocks_leaves hs h
+example {t : State} (hs : s.Invariant) (ht : t.Invariant) (hc : s.config = t.config)
+    (hl : s.live.Perm t.live) (hf : s.free.Perm t.free) : s = t := eq_of_leaves hs ht hc hl hf
 end BlockTree
 
 /-! ### The block tree that runs
@@ -326,6 +364,31 @@ example (len a n : UInt64) (s : Tail len) {c : BlockTree.Config}
     (q.mem.read 0 = 0 ∧ ∃ placed, BlockTree.place c ds = .ok (placed, q.state) ∧
         ∀ x ∈ placed, (q.mem.read (a.toNat + 2 * x.1.tag + 1)).toNat = x.2.offset) ∨
       (q.mem.read 0 ≠ 0 ∧ ∃ r, BlockTree.place c ds = .error r) := place_eq len a n s hp hf
+
+-- A leaf is two words: its offset, and twice its order, plus 1 if it is held.
+example (n : UInt64) (c : Leaves n) : listed c.mem n.toNat =
+    (List.range n.toNat).map fun i =>
+      ⟨⟨(c.mem.read (2 * i)).toNat, (c.mem.read (2 * i + 1)).toNat / 2⟩,
+        (c.mem.read (2 * i + 1)).toNat % 2 = 1⟩ := rfl
+
+-- Making a tree again from its leaves: on a fresh tree the core accepts the lists the
+-- specification does and leaves the same state, and a refusal has the same reason.
+example (n : UInt64) (c : Leaves n) {cfg : BlockTree.Config}
+    (hp : BlockTree.start cfg = .ok p.state) :
+    match BlockTree.fromBlocks cfg (listed c.mem n.toNat) with
+    | .ok s => (rebuildAll n c p).mem.read 0 = 0 ∧ (rebuildAll n c p).state = s
+    | .error .gap => (rebuildAll n c p).mem.read 0 = 7
+    | .error _ => (rebuildAll n c p).mem.read 0 = 4 := by
+  have h := rebuild_eq n c p hp
+  unfold Rebuilt at h
+  split at h <;> simp_all
+
+-- So the leaves of any tree that can be reached give the compiled core that tree back.
+example (n : UInt64) (c : Leaves n) {s : BlockTree.State} (hs : s.Invariant)
+    (hp : BlockTree.start s.config = .ok p.state)
+    (hl : (listed c.mem n.toNat).Perm s.leaves) :
+    (rebuildAll n c p).mem.read 0 = 0 ∧ (rebuildAll n c p).state = s :=
+  rebuild_restores n c p hs hp hl
 
 end BlockTreeCore
 

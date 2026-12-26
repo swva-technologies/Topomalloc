@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Replays the specification's vectors. `TreeVectors.lean` states their format.
 
-use cada_tree::{Block, BlockTree, Extent, Step, TakeError};
+use cada_tree::{Block, BlockTree, Extent, Leaf, RebuildError, Step, TakeError};
 
 use super::direct::Direct;
 use crate::vectors::{Failure, Vectors};
@@ -18,8 +18,17 @@ const ROOTS: usize = 8;
 /// The most blocks a run places at start.
 const PLACED: usize = 24;
 
+/// The most leaves in a list to rebuild a tree from.
+const LEAVES: usize = 512;
+
 /// Words that hold the largest tree in the vectors.
 pub(crate) const WORDS: usize = 10_000;
+
+/// Fills a list that is not read yet.
+const NOWHERE: Extent = Extent {
+    offset: 0,
+    order: 0,
+};
 
 /// The statuses of the core that a replayed call can answer with.
 const DONE: u64 = 0;
@@ -27,6 +36,7 @@ const BAD_ORDER: u64 = 2;
 const EXHAUSTED: u64 = 3;
 const NOT_FREE: u64 = 4;
 const NOT_LIVE: u64 = 5;
+const GAP: u64 = 7;
 
 /// What to replay against. An error is the status word of a refusal.
 pub(crate) trait Subject {
@@ -208,6 +218,13 @@ pub(crate) trait Maker {
         orders: &[u32],
         offsets: &mut [u64],
     ) -> Option<Self::Tree<'a>>;
+    /// Starts one in `memory` that has these leaves.
+    fn rebuild<'a>(
+        memory: &'a mut [u64],
+        smallest: u32,
+        roots: &[Extent],
+        leaves: &[Leaf],
+    ) -> Result<Self::Tree<'a>, u64>;
 }
 
 /// The core compiled from Lean.
@@ -236,6 +253,30 @@ impl Maker for Linked {
         })
         .ok()
     }
+
+    fn rebuild<'a>(
+        memory: &'a mut [u64],
+        smallest: u32,
+        roots: &[Extent],
+        leaves: &[Leaf],
+    ) -> Result<Self::Tree<'a>, u64> {
+        // The blocks given must be those of the held leaves, in the order of the list.
+        let mut held = leaves.iter().enumerate().filter(|(_, leaf)| leaf.is_held());
+        let mut right = true;
+        let tree = BlockTree::from_blocks(memory, smallest, roots, leaves, |i, block| {
+            right &= held.next() == Some((i, &Leaf::held(block.extent())));
+        })
+        .map_err(|why| match why {
+            RebuildError::Misfit => NOT_FREE,
+            RebuildError::Gap => GAP,
+            RebuildError::Start(_) => u64::MAX,
+        })?;
+        if right && held.next().is_none() {
+            Ok(tree)
+        } else {
+            Err(u64::MAX)
+        }
+    }
 }
 
 /// The same operations written directly in Rust.
@@ -253,6 +294,18 @@ impl Maker for Written {
     ) -> Option<Self::Tree<'a>> {
         Direct::place(memory, smallest, roots, orders, offsets).map(|tree| Plain(tree, smallest))
     }
+
+    fn rebuild<'a>(
+        memory: &'a mut [u64],
+        smallest: u32,
+        roots: &[Extent],
+        leaves: &[Leaf],
+    ) -> Result<Self::Tree<'a>, u64> {
+        match Direct::rebuild(memory, smallest, roots, leaves) {
+            Ok(tree) => Ok(Plain(tree, smallest)),
+            Err(all_fit) => Err(if all_fit { GAP } else { NOT_FREE }),
+        }
+    }
 }
 
 /// Replays every run against the trees `M` makes in `memory`, and returns how
@@ -262,10 +315,7 @@ pub(crate) fn replay<M: Maker>(memory: &mut [u64]) -> Result<usize, Failure> {
     let mut vectors = Vectors::new(VECTORS);
     while let Some(smallest) = vectors.first()? {
         let smallest = u32::try_from(smallest).map_err(|_| vectors.malformed())?;
-        let mut roots = [Extent {
-            offset: 0,
-            order: 0,
-        }; ROOTS];
+        let mut roots = [NOWHERE; ROOTS];
         let count = vectors.small()? as usize;
         let roots = roots.get_mut(..count).ok_or(vectors.malformed())?;
         for root in &mut *roots {
@@ -280,7 +330,7 @@ pub(crate) fn replay<M: Maker>(memory: &mut [u64]) -> Result<usize, Failure> {
         }
         // What the memory held before must not matter.
         memory.fill(0x5555_5555_5555_5555);
-        let tree = M::place(memory, smallest, roots, orders, offsets);
+        let mut tree = M::place(memory, smallest, roots, orders, offsets);
         let placed = vectors.next()? == DONE;
         let mut agrees = tree.is_some() == placed;
         if placed {
@@ -289,14 +339,45 @@ pub(crate) fn replay<M: Maker>(memory: &mut [u64]) -> Result<usize, Failure> {
             }
         }
         vectors.check(agrees)?;
-        let Some(mut tree) = tree else { continue };
-        let calls = vectors.next()?;
-        for _ in 0..calls {
-            let agrees = self::agrees(&mut tree, &mut vectors)?;
-            vectors.check(agrees)?;
+        let Some(started) = &mut tree else { continue };
+        calls(started, &mut vectors)?;
+        drop(tree);
+        for _ in 0..vectors.next()? {
+            let mut leaves = [Leaf::free(NOWHERE); LEAVES];
+            let leaves = self::leaves(&mut vectors, &mut leaves)?;
+            memory.fill(0x5555_5555_5555_5555);
+            let tree = M::rebuild(memory, smallest, roots, leaves);
+            let status = vectors.next()?;
+            vectors.check(tree.as_ref().map_or_else(|&why| why, |_| DONE) == status)?;
+            if let Ok(mut tree) = tree {
+                calls(&mut tree, &mut vectors)?;
+            }
         }
     }
     vectors.finish(FEWEST)
+}
+
+/// Makes the calls that follow, and compares each answer.
+fn calls<S: Subject>(tree: &mut S, vectors: &mut Vectors) -> Result<(), Failure> {
+    for _ in 0..vectors.next()? {
+        let agrees = agrees(tree, vectors)?;
+        vectors.check(agrees)?;
+    }
+    Ok(())
+}
+
+/// Reads a list of leaves into `space`.
+fn leaves<'a>(vectors: &mut Vectors, space: &'a mut [Leaf]) -> Result<&'a [Leaf], Failure> {
+    let count = vectors.small()? as usize;
+    let leaves = space.get_mut(..count).ok_or(vectors.malformed())?;
+    for leaf in &mut *leaves {
+        let extent = extent(vectors)?;
+        *leaf = match vectors.next()? {
+            0 => Leaf::free(extent),
+            _ => Leaf::held(extent),
+        };
+    }
+    Ok(leaves)
 }
 
 /// Reads an offset and an order.
@@ -469,6 +550,25 @@ mod tests {
             }
             tree
         }
+
+        fn rebuild<'a>(
+            memory: &'a mut [u64],
+            smallest: u32,
+            roots: &[Extent],
+            leaves: &[Leaf],
+        ) -> Result<Self::Tree<'a>, u64> {
+            let mut wrong = [Leaf::free(NOWHERE); LEAVES];
+            let wrong = &mut wrong[..leaves.len()];
+            wrong.copy_from_slice(leaves);
+            match wrong.first_mut() {
+                // The calls that follow must see that a free block is held.
+                Some(first) if CALL == 10 => *first = Leaf::held(first.extent()),
+                _ => {}
+            }
+            Linked::rebuild(memory, smallest, roots, wrong)
+                .map(Wrong)
+                .map_err(|why| if CALL == 11 { NOT_FREE } else { why })
+        }
     }
 
     #[test]
@@ -486,6 +586,8 @@ mod tests {
             replay::<WrongMaker<7>>(memory),
             replay::<WrongMaker<8>>(memory),
             replay::<WrongMaker<9>>(memory),
+            replay::<WrongMaker<10>>(memory),
+            replay::<WrongMaker<11>>(memory),
         ] {
             assert!(matches!(result, Err(Failure::Differs(_))), "{result:?}");
         }
