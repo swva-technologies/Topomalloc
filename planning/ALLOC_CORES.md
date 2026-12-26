@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Proved allocator cores for Odo
 
-**Status (2026-12-26, v0.13.0):** specifications written and every statement below
+**Status (2026-12-26, v0.14.0):** specifications written and every statement below
 proved. All three cores run: each is proved to match its specification and linked into
-Rust. Odo can pin them. Seven calls and a choice of generations beyond the first brief are
+Rust. Odo can pin them. Ten calls and a choice of generations beyond the first brief are
 done too, for what Odo's plan needs. The Linux allocator that this repository used to hold was
 retired in 0.5.0 (decision D9).
 
@@ -111,13 +111,16 @@ supplies before the first step. A caller that instead sets supplies aside for
 | Required | Theorem |
 |----------|---------|
 | A live slot is never handed out twice | `take_exclusive`, `handles_never_repeat` |
-| Free plus live plus retired equals capacity | `counts_conserved` |
+| Free plus live plus closed plus retired equals capacity. Without calls of `close` no slot is closed, and the brief's free plus live plus retired equals capacity | `counts_conserved`, `never_closed`, `counts_without_close` |
 | A stale handle is always refused | `stale_refused` |
 | Emptying a pool ends every handle issued before, for ever (not in the brief) | `releaseAll_refuses`, `releaseAll_spec` |
 | A pool issues only generations of the range it started with and refuses all others, so it refuses the handles of an earlier life whose range was another (not in the brief) | `held_in_range`, `out_of_range_refused`, `earlier_life_refused` |
 | `take` refuses only when no slot is free | `take_refuses_iff`, `takeMany_refuses_iff` |
 | `take_run` takes consecutive slots, all or none, and refuses only when no group of 64 has so many free side by side (not in the brief) | `takeRun_spec`, `takeRun_refuses_iff` |
 | `release_many` does what giving back each of its handles alone does, in turn, and answers how many came back (not in the brief) | `releaseEach_eq` |
+| A slot can be given back in two steps: `close` ends its handle and `reuse` lets it be taken again. In between it is never handed out, whatever is called (not in the brief) | `close_accepts_iff`, `close_exact`, `closed_refuses`, `closed_stays`, `closed_not_taken`, `reuse_accepts_iff`, `reuse_exact`, `reuse_refused` |
+| The two steps together do what one release does (not in the brief) | `close_reuse` |
+| `next_used` finds the first slot from an index on that is held or closed (not in the brief) | `nextUsed_spec` |
 | A slot retires rather than wrap its generation | `no_retirement_before`, `plain_never_retires` |
 | A handle is 64 bits: 16 of index, 48 of generation | `encode_lt`, `decode_encode` |
 
@@ -128,11 +131,12 @@ proofs are in `lean/Cada/Refinement/Pool.lean`.
 
 | Fact | Theorem |
 |------|---------|
-| Each call changes the state and answers as the specification does, on every argument | `take_eq`, `takeMany_eq`, `takeRun_eq`, `resolve_eq`, `releaseHandle_eq`, `releaseMany_eq`, `releaseAll_eq` |
+| Each call changes the state and answers as the specification does, on every argument | `take_eq`, `takeMany_eq`, `takeRun_eq`, `resolve_eq`, `releaseHandle_eq`, `releaseMany_eq`, `close_eq`, `reuse_eq`, `nextUsed_eq`, `releaseAll_eq` |
 | Writing handles in the batch's words disturbs nothing, and `cada_pool_release_many` gives back what they name | `write_spec`, `write_releaseMany_eq` |
 | So does any sequence of calls | `run_eq` |
 | Starting works over any large enough memory, for exactly the possible shapes | `start_eq`, `poolWords_valid`, `toNat_poolWords` |
 | A handle given back is refused for ever, also when everything is given back at once | `released_handle_stale`, `releaseAll_handle_stale` |
+| So is a handle that was closed, and its slot is not taken before `reuse` is given that handle | `closed_handle_stale` |
 | So is each handle with a generation outside the pool's range | `out_of_range_stale` |
 | No access leaves the pool's memory | by type: `Mem.get` and `Mem.set` take the proof |
 | The words always hold a well-formed pool | by type: `Pool.wf` |
@@ -141,7 +145,7 @@ proofs are in `lean/Cada/Refinement/Pool.lean`.
 `released_handle_stale` is an example of its use.
 
 **C ABI.** Each call takes the pool's memory and returns the same pointer. Its status
-is in word 0 (0 done, 1 exhausted, 2 stale, 3 no such run) and its answer in word 1.
+is in word 0 (0 done, 1 exhausted or none, 2 stale, 3 no such run, 4 found a closed slot) and its answer in word 1.
 
 | Function | Answer |
 |----------|--------|
@@ -153,14 +157,18 @@ is in word 0 (0 done, 1 exhausted, 2 stale, 3 no such run) and its answer in wor
 | `cada_pool_resolve(pool, handle)` | the slot's index |
 | `cada_pool_release_handle(pool, handle)` | |
 | `cada_pool_release_many(pool, count)` | how many came back. The caller writes `count` handles in the last `batch` words first. More than `batch` counts as `batch`; never refused |
-| `cada_pool_release_all(pool)` | never refused |
+| `cada_pool_close(pool, handle)` | |
+| `cada_pool_reuse(pool, handle)` | status 2 if no slot is closed under the handle |
+| `cada_pool_next_used(pool, start)` | the handle of the first slot from `start` on that is held (status 0) or closed (status 4); status 1 if there is none |
+| `cada_pool_release_all(pool)` | never refused. A closed slot stays closed |
 
 **Rust.** `cada_pool::Pool<'a, T>`: `words`, `start`, `start_in` (with a range of
 `Generations`), `take`, `take_many`, `take_run`, `release`, `resolve`, `release_handle`, `release_many`,
-`release_handles`, `release_all`. `T` names the pool, so another pool's slot does not fit.
+`release_handles`, `close`, `close_handle`, `reuse`, `reuse_handle`, `next_used`, `release_all`.
+`T` names the pool, so another pool's slot does not fit.
 
 **Bookkeeping.** `8 * (21 + capacity + ceil(capacity / 64) + batch)` bytes, all in the
-caller's memory. The compiled core is 3,992 bytes of code and no data.
+caller's memory. The compiled core is 4,404 bytes of code and no data.
 
 | Slots | Batch | Bytes |
 |------:|------:|------:|
@@ -169,12 +177,13 @@ caller's memory. The compiled core is 3,992 bytes of code and no data.
 | 8,192 | 32 | 66,984 |
 | 65,536 | 64 | 533,160 |
 
-**Work per call.** `take`, `resolve` and `release_handle` contain no loop.
+**Work per call.** `take`, `resolve`, `release_handle`, `close` and `reuse` contain no loop.
 `take_many(k)` takes at most `min(k, batch)` slots, one step for each and one more for each
 leaf word it uses up. `release_many(k)` loops `min(k, batch)` times. Both keep a copy of one
 leaf word of the index and write the index only when they go to another. `take_run(k)` passes over the leaf words of
 the index once, `ceil(capacity / 64)` of them with at most 6 steps for each, and then loops `k`
-times. `release_all` loops once per slot and `start` once per word.
+times. `release_all` loops once per slot, `next_used` once per slot that it passes and `start`
+once per word.
 
 **Instructions per call.** Measured by `cargo xtask image` on QEMU's Cortex-A76, on a
 pool of 8,192 slots with the lower half taken, averaged over 1,000 calls (100 for
@@ -188,15 +197,20 @@ directly in Rust. These are instruction counts, not times; nothing has run on th
 | `resolve` | 16.0 | 18.0 |
 | `release` | 33.1 | 37.1 |
 | `release`, refused as stale | 17.0 | 21.0 |
-| `take_many`, 32 slots | 854.6 | 973.2 |
-| `release_many`, 32 slots | 967.0 | 1,022.0 |
-| `take_run`, 16 slots | 1,627.1 | 1,864.8 |
+| `take_many`, 32 slots | 854.6 | 972.2 |
+| `release_many`, 32 slots | 972.0 | 1,027.0 |
+| `take_run`, 16 slots | 1,625.5 | 1,863.7 |
 | `take_run`, refused, for each group of 64 | 8.5 | 10.4 |
 | `release_all`, for each slot of the pool | 21.1 | 22.1 |
+| `close` | 19.0 | 21.0 |
+| `reuse` | 35.1 | 39.1 |
+| `next_used`, for each slot that is passed | 7.0 | 9.0 |
 
 The rows of `take_run` include passing over the groups before the run, which are full. The
 row of a refusal is one call divided by the 128 groups, all full. The `release_all` row is one
-call divided by 8,192 slots, all held.
+call divided by 8,192 slots, all held. The rows of the three batch calls include the Rust code
+around the call, which changes by a few instructions with the test program: 0.14.0 left the
+compiled code of every earlier call the same, byte for byte.
 
 A `take` looks in the first middle word of the index before the top word, so it skips the top
 word in a pool of at most 4,096 slots, and in a larger one whose first 4,096 slots are not
@@ -478,6 +492,10 @@ they hold, which the brief did not spell out.
     only up to the batch limit. Slots taken one at a time leave gaps, so free slots do not
     promise a run. A pool used only for runs of one length `n` keeps `floor(64 / n)` of them
     in each full group.
+12. **The pool cannot know when a closed slot is safe to use again.** `reuse` is the caller's
+    word that nothing outside, such as a device, still uses it. A closed slot counts against
+    the capacity until then, `release_all` does not free it, and `release` frees at once, as
+    before.
 
 ## Order of work
 
@@ -497,6 +515,7 @@ they hold, which the brief did not spell out.
 | 12 | Pool: take consecutive slots | done | slots that one retype fills |
 | 13 | Block tree: prove the limit on divided blocks for the code that runs | done | Y8, for MM6.3 |
 | 14 | Pool: take batches a word at a time, and give back in batches | done | |
+| 15 | Pool: give a slot back in two steps, and find the slots that are out | done | device work in flight when a client goes away |
 
 A call that hands out a block at an address the caller picks is not needed. `commit`
 already accepts any split and take that fits the tree, and a range that must go to one

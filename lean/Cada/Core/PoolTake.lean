@@ -32,8 +32,7 @@ structure Filling (m : Mem) (j w : UInt64) : Prop where
   /-- As in `Wf`. -/
   room : batchAt m + batch m ≤ m.size
   /-- As in `Wf`. -/
-  slot : ∀ i < cap m, (m.read (21 + i)).toNat ≤ 2 * lastGen m + 1 ∨
-    (m.read (21 + i)).toNat = 2 ^ 49
+  slot : ∀ i < cap m, WordOk (lastGen m) (m.read (21 + i))
 
 theorem Filling.sizes {m : Mem} {j w : UInt64} (h : Filling m j w) :
     cap m ≤ 65536 ∧ wordsFor (cap m) ≤ 1024 ∧ 21 < m.size :=
@@ -183,7 +182,7 @@ theorem hand_spec {m : Mem} {j w : UInt64} (h : Filling m j w) (hw : w ≠ 0) (d
     · rw [ec] at hi'
       rw [rs i hi', eg]
       split
-      · rw [odd]; omega
+      · unfold WordOk; rw [odd]; omega
       · exact h.slot i hi'
 
 /-- What stays put while slots are taken. -/

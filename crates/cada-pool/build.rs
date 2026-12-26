@@ -57,6 +57,24 @@ const CALLS: &[Call] = &[
         c: "lean_object *(lean_object *, uint64_t)",
     },
     Call {
+        name: "close",
+        module: "PoolClose",
+        rust: "(pool: *mut u64, handle: u64) -> *mut u64",
+        c: "lean_object *(lean_object *, uint64_t)",
+    },
+    Call {
+        name: "reuse",
+        module: "PoolClose",
+        rust: "(pool: *mut u64, handle: u64) -> *mut u64",
+        c: "lean_object *(lean_object *, uint64_t)",
+    },
+    Call {
+        name: "next_used",
+        module: "PoolClose",
+        rust: "(pool: *mut u64, start: u64) -> *mut u64",
+        c: "lean_object *(lean_object *, uint64_t)",
+    },
+    Call {
         name: "release_all",
         module: "PoolEnd",
         rust: "(pool: *mut u64) -> *mut u64",
@@ -74,6 +92,7 @@ fn main() {
             "Pool",
             "PoolTake",
             "PoolGive",
+            "PoolClose",
             "PoolStart",
             "PoolEnd",
             "PoolRun",

@@ -20,6 +20,7 @@ import Cada.Core.PoolGive
 import Cada.Core.PoolRun
 import Cada.Core.PoolStart
 import Cada.Core.PoolEnd
+import Cada.Core.PoolClose
 import Cada.Core.NodeWord
 import Cada.Core.TreeShape
 import Cada.Core.TreeEdit

@@ -3,6 +3,7 @@ import Cada.Core.PoolStart
 import Cada.Core.PoolGive
 import Cada.Core.PoolRun
 import Cada.Core.PoolEnd
+import Cada.Core.PoolClose
 import Cada.Spec.Pool
 import Cada.Theorems.Pool
 
@@ -12,7 +13,8 @@ import Cada.Theorems.Pool
 `state` reads a pool's words as the specification's state. Each theorem here says
 that running a compiled call and then reading the result is the same as reading
 first and then taking the specification's step: `take_eq`, `takeMany_eq`, `takeRun_eq`,
-`resolve_eq`, `releaseHandle_eq`, `releaseMany_eq`, `releaseAll_eq` and `start_eq`. `run_eq` carries
+`resolve_eq`, `releaseHandle_eq`, `releaseMany_eq`, `close_eq`, `reuse_eq`,
+`nextUsed_eq`, `releaseAll_eq` and `start_eq`. `run_eq` carries
 that through any sequence of calls, so every theorem about the specification's
 runs holds for the memory the compiled code leaves behind.
 -/
@@ -28,7 +30,8 @@ noncomputable section
 /-- The slot a word stands for. -/
 def slotOf (w : UInt64) : Slot :=
   if w.toNat % 2 = 1 then .live (w.toNat / 2)
-  else if w.toNat < 2 ^ 49 then .free (w.toNat / 2) else .retired
+  else if w.toNat < 2 ^ 49 then .free (w.toNat / 2)
+  else if w.toNat < 2 ^ 50 then .retired else .closed ((w.toNat - 2 ^ 50) / 2)
 
 /-- The specification's state that the memory stands for. -/
 def stateOf (m : Mem) : State :=
@@ -65,7 +68,7 @@ theorem isFree_slotOf (w : UInt64) : (slotOf w).isFree = freeWord w := by
     · rw [ite_eq_right h1, ite_eq_left h2]
       rw [decide_eq_true ⟨by omega, h2⟩]; rfl
     · rw [ite_eq_right h1, ite_eq_right h2]
-      rw [decide_eq_false (fun h => h2 h.2)]; rfl
+      rw [decide_eq_false (fun h => h2 h.2)]; split <;> rfl
 
 /-- Memories that agree on the words fixed at start and the slots stand for the same
 state. -/
@@ -568,11 +571,13 @@ theorem slotOf_live {w : UInt64} {g : Nat} : slotOf w = .live g ↔ w.toNat = 2 
   · intro h
     split at h
     · have := Slot.live.inj h; omega
-    · split at h <;> cases h
+    · split at h
+      · cases h
+      · split at h <;> cases h
   · intro h; rw [ite_eq_left (by omega)]; congr 1; omega
 
 /-- A held slot's next word stands for the slot the specification makes of it. -/
-theorem slotOf_next {m : Mem} {w : UInt64} (hs : w.toNat ≤ 2 * lastGen m + 1 ∨ w.toNat = 2 ^ 49)
+theorem slotOf_next {m : Mem} {w : UInt64} (hs : WordOk (lastGen m) w)
     (hl : w.toNat % 2 = 1) : slotOf (nextWord w (m.read 3)) =
       (Cada.Pool.Kind.tagged (lastGen m)).next (w.toNat / 2) := by
   have hg := lastGen_lt m
@@ -583,10 +588,11 @@ theorem slotOf_next {m : Mem} {w : UInt64} (hs : w.toNat ≤ 2 * lastGen m + 1 �
   · rw [ite_eq_left h9] at e
     rw [e, ite_eq_right (by omega), ite_eq_left (by omega), ite_eq_left h9]; congr 1; omega
   · rw [ite_eq_right h9] at e
-    rw [e, ite_eq_right (by decide), ite_eq_right (by decide), ite_eq_right h9]
+    rw [e, ite_eq_right (by decide), ite_eq_right (by decide), ite_eq_left (by decide),
+      ite_eq_right h9]
 
 theorem release_of_moved {m m' : Mem} {i : Nat} (h : Moved m m' i) (hi : i < cap m)
-    (hs : (m.read (21 + i)).toNat ≤ 2 * lastGen m + 1 ∨ (m.read (21 + i)).toNat = 2 ^ 49)
+    (hs : WordOk (lastGen m) (m.read (21 + i)))
     (hl : (m.read (21 + i)).toNat % 2 = 1) :
     Cada.Pool.release (stateOf m) i = .ok (stateOf m') := by
   have hc : cap m' = cap m := by unfold cap; rw [h.frame 2 (.inl (by omega))]
@@ -628,7 +634,9 @@ theorem releaseAll_eq (p : Pool) : Cada.Pool.exec p.state .releaseAll =
     · rw [ite_eq_right (fun x => o x.2)]
       unfold slotOf
       rw [ite_eq_right o]
-      split <;> rfl
+      split
+      · rfl
+      · split <;> rfl
   rw [e]
   simp only [Cada.Pool.exec, Pool.releaseAllReply, state_status, lastStatus_status,
     UInt64.toNat_zero, ite_true, h]
@@ -698,8 +706,7 @@ def Pool.releaseHandleReply (p : Pool) : Reply :=
 /-- Giving back the slot of a current handle is the specification's release of it. -/
 theorem releaseHandle_held {m m' : Mem} {h : UInt64} (hm : Moved m m' (h &&& 0xffff).toNat)
     (hi : (h &&& 0xffff).toNat < cap m)
-    (hs : (m.read (21 + (h &&& 0xffff).toNat)).toNat ≤ 2 * lastGen m + 1 ∨
-      (m.read (21 + (h &&& 0xffff).toNat)).toNat = 2 ^ 49)
+    (hs : WordOk (lastGen m) (m.read (21 + (h &&& 0xffff).toNat)))
     (hw : m.read (21 + (h &&& 0xffff).toNat) = heldWord h) :
     Cada.Pool.releaseHandle (stateOf m) (.decode h.toNat) = .ok (stateOf m') := by
   have e16 := toNat_low16 h
@@ -751,6 +758,243 @@ theorem releaseHandle_eq (p : Pool) (h : UInt64) :
     rw [e, show Cada.Pool.releaseHandle p.state _ = _ from
         releaseHandle_stale p.mem h (fun x => hi x.1)]
     simp [Pool.releaseHandleReply]
+
+/-- What `close` answers. -/
+def Pool.closeReply (p : Pool) : Reply :=
+  if p.lastStatus = 0 then .done else .refused .stale
+
+theorem slotOf_closed (h : UInt64) : slotOf (closedWord h) = .closed (h.toNat / 65536) := by
+  unfold slotOf
+  rw [toNat_closedWord, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)]
+  exact congrArg Slot.closed (by omega)
+
+theorem slotOf_held (h : UInt64) : slotOf (heldWord h) = .live (h.toNat / 65536) :=
+  slotOf_live.mpr (by rw [toNat_heldWord]; omega)
+
+/-- Marking a slot is setting it. -/
+theorem stateOf_marked {m m' : Mem} {i : Nat} {v : UInt64} (h : Marked m m' i v) :
+    stateOf m' = { stateOf m with slots := (stateOf m).slots.set i (slotOf v) } :=
+  stateOf_set (by unfold cap; rw [h.frame 2 (.inl (by omega))]) (h.frame 3 (.inl (by omega)))
+    h.slots
+
+theorem close_eq (p : Pool) (h : UInt64) : Cada.Pool.exec p.state (.close (.decode h.toNat)) =
+    ((close p h).state, (close p h).closeReply) := by
+  have e16 := toNat_low16 h
+  have hc : ∀ h', (h &&& 0xffff < p.mem.get 2 h' ↔ (h &&& 0xffff).toNat < cap p.mem) := by
+    intro h'; rw [UInt64.lt_iff_toNat_lt]; simp [cap]
+  have sp : Cada.Pool.resolve p.state (.decode h.toNat) = _ := resolve_spec_eq p.mem h
+  simp only [Cada.Pool.exec, Cada.Pool.close, sp]
+  rw [← e16]
+  by_cases hi : (h &&& 0xffff).toNat < cap p.mem
+  · have ea := (p.wf.slot_addr hi).1
+    have hd : (21 + (h &&& 0xffff)).toNat < p.mem.size := by
+      rw [ea]; exact (p.wf.slot_addr hi).2
+    by_cases hw : p.mem.read (21 + (h &&& 0xffff).toNat) = heldWord h
+    · have g := close_mark p.wf h hi hw hd
+      have e : close p h = Pool.status ⟨p.mem.set (21 + (h &&& 0xffff)) (closedWord h) hd, g.wf⟩ 0 := by
+        unfold close
+        simp only
+        rw [dite_eq_left ((hc _).mpr hi), dite_eq_left (by rw [Mem.get_eq, ea]; exact hw)]
+      have st : (Pool.mk (p.mem.set (21 + (h &&& 0xffff)) (closedWord h) hd) g.wf).state = _ :=
+        stateOf_marked g
+      rw [e, ite_eq_left ⟨hi, hw⟩]
+      simp only [Pool.closeReply, state_status, lastStatus_status, st, slotOf_closed,
+        UInt64.toNat_zero, ite_true]
+      rfl
+    · have e : close p h = p.status 2 := by
+        unfold close
+        simp only
+        rw [dite_eq_left ((hc _).mpr hi), dite_eq_right (by rw [Mem.get_eq, ea]; exact hw)]
+      rw [e, ite_eq_right (fun x => hw x.2)]
+      simp [Pool.closeReply]
+  · have e : close p h = p.status 2 := by
+      unfold close
+      simp only
+      rw [dite_eq_right (by rw [hc]; exact hi)]
+    rw [e, ite_eq_right (fun x => hi x.1)]
+    simp [Pool.closeReply]
+
+/-- What `reuse` answers. -/
+def Pool.reuseReply (p : Pool) : Reply :=
+  if p.lastStatus = 0 then .done else .refused .stale
+
+/-- A slot is closed under a handle exactly when its word says so. -/
+theorem closed_iff (m : Mem) (h : UInt64) :
+    (stateOf m).slots[(Handle.decode h.toNat).index]? =
+        some (.closed (Handle.decode h.toNat).generation) ↔
+      (h &&& 0xffff).toNat < cap m ∧ m.read (21 + (h &&& 0xffff).toNat) = closedWord h := by
+  rw [show (stateOf m).slots[(Handle.decode h.toNat).index]? = _ from getElem?_stateOf _ _,
+    toNat_low16]
+  show (if h.toNat % 65536 < cap m then _ else _) = some (Slot.closed (h.toNat / 65536)) ↔ _
+  by_cases hi : h.toNat % 65536 < cap m
+  · rw [ite_eq_left hi, Option.some.injEq, ← UInt64.toNat_inj, toNat_closedWord]
+    show slotOf (m.read (21 + h.toNat % 65536)) = _ ↔ _
+    unfold slotOf
+    constructor
+    · intro e
+      refine ⟨hi, ?_⟩
+      split at e
+      · cases e
+      · split at e
+        · cases e
+        · split at e
+          · cases e
+          · have := Slot.closed.inj e; omega
+    · rintro ⟨-, e⟩
+      rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)]
+      exact congrArg Slot.closed (by omega)
+  · rw [ite_eq_right hi]; simp [hi]
+
+theorem reuse_eq (p : Pool) (h : UInt64) : Cada.Pool.exec p.state (.reuse (.decode h.toNat)) =
+    ((reuse p h).state, (reuse p h).reuseReply) := by
+  have hc : ∀ h', (h &&& 0xffff < p.mem.get 2 h' ↔ (h &&& 0xffff).toNat < cap p.mem) := by
+    intro h'; rw [UInt64.lt_iff_toNat_lt]; simp [cap]
+  have ci : p.state.slots[(Handle.decode h.toNat).index]? =
+      some (.closed (Handle.decode h.toNat).generation) ↔ _ := closed_iff p.mem h
+  have sp : Cada.Pool.reuse p.state (.decode h.toNat) =
+      if p.state.slots[(Handle.decode h.toNat).index]? =
+          some (.closed (Handle.decode h.toNat).generation) then
+        .ok { p.state with
+          slots := p.state.slots.set (Handle.decode h.toNat).index
+            (p.state.kind.next (Handle.decode h.toNat).generation) }
+      else .error .stale := rfl
+  simp only [Cada.Pool.exec, sp]
+  by_cases hi : (h &&& 0xffff).toNat < cap p.mem
+  · have ea := (p.wf.slot_addr hi).1
+    have hd : (21 + (h &&& 0xffff)).toNat < p.mem.size := by
+      rw [ea]; exact (p.wf.slot_addr hi).2
+    by_cases hw : p.mem.read (21 + (h &&& 0xffff).toNat) = closedWord h
+    · obtain ⟨w, hi', g⟩ := reuse_spec p.wf h hi hw hd
+      have k := reopen_mark p.wf h hi hw hd
+      have e : reuse p h = Pool.status ⟨giveBack _ w (h &&& 0xffff) hi', g.wf⟩ 0 := by
+        unfold reuse
+        simp only
+        rw [dite_eq_left ((hc _).mpr hi), dite_eq_left (by rw [Mem.get_eq, ea]; exact hw)]
+      have hr : (p.mem.set (21 + (h &&& 0xffff)) (heldWord h) hd).read (21 + (h &&& 0xffff).toNat) =
+          heldWord h := by rw [k.slots _ hi, ite_eq_left rfl]
+      have rel := release_of_moved g.toMoved hi' (w.slot _ hi') (by rw [hr, toNat_heldWord]; omega)
+      have hl : (h &&& 0xffff).toNat < (stateOf p.mem).slots.length := by simpa [stateOf] using hi
+      rw [stateOf_marked k, slotOf_held] at rel
+      simp only [Cada.Pool.release, List.getElem?_set_self hl, List.set_set] at rel
+      have st : (Pool.mk (giveBack _ w (h &&& 0xffff) hi') g.wf).state = _ :=
+        (Except.ok.inj rel).symm
+      rw [e, ite_eq_left (ci.mpr ⟨hi, hw⟩)]
+      simp only [Pool.reuseReply, state_status, lastStatus_status, st, UInt64.toNat_zero, ite_true]
+      rw [show (Handle.decode h.toNat).index = (h &&& 0xffff).toNat from (toNat_low16 h).symm]
+      rfl
+    · have e : reuse p h = p.status 2 := by
+        unfold reuse
+        simp only
+        rw [dite_eq_left ((hc _).mpr hi), dite_eq_right (by rw [Mem.get_eq, ea]; exact hw)]
+      rw [e, ite_eq_right (fun x => hw (ci.mp x).2)]
+      simp [Pool.reuseReply]
+  · have e : reuse p h = p.status 2 := by
+      unfold reuse
+      simp only
+      rw [dite_eq_right (by rw [hc]; exact hi)]
+    rw [e, ite_eq_right (fun x => hi (ci.mp x).1)]
+    simp [Pool.reuseReply]
+
+/-- What `nextUsed` answers. -/
+def Pool.nextUsedReply (p : Pool) : Reply :=
+  if p.lastStatus = 0 then .held (.decode p.lastAnswer)
+  else if p.lastStatus = 4 then .closed (.decode p.lastAnswer) else .none
+
+theorem usedFrom_eq (p : Pool) (c i : UInt64) (hc : c.toNat = cap p.mem) :
+    (usedFrom p c i hc).state = p.state ∧ (usedFrom p c i hc).limit = p.limit ∧
+      (usedFrom p c i hc).nextUsedReply =
+        Cada.Pool.usedFrom p.state i.toNat (cap p.mem - i.toNat) := by
+  have get : ∀ i : UInt64, i.toNat < cap p.mem →
+      p.state.slots[i.toNat]? = some (slotOf (p.mem.read (21 + i.toNat))) := fun i hi =>
+    (getElem?_stateOf p.mem i.toNat).trans (ite_eq_left hi)
+  have word : ∀ i : UInt64, i.toNat < cap p.mem → ∀ g,
+      (p.mem.read (21 + i.toNat)).toNat / 2 % 2 ^ 48 = g →
+      Handle.decode (((p.mem.read (21 + i.toNat) >>> (1 : UInt64)) <<< (16 : UInt64)) + i).toNat =
+        ⟨i.toNat, g⟩ := by
+    intro i hi g hg
+    have := p.wf.index.le
+    have e : ((p.mem.read (21 + i.toNat) >>> (1 : UInt64)) <<< (16 : UInt64)).toNat =
+        g * 65536 := by
+      simp [Nat.shiftLeft_eq, Nat.shiftRight_eq_div_pow]; omega
+    rw [UInt64.toNat_add, e, Nat.mod_eq_of_lt (by omega)]
+    exact decode_handle (by omega)
+  have step : ∀ i : UInt64, i.toNat < cap p.mem →
+      Cada.Pool.usedFrom p.state i.toNat (cap p.mem - i.toNat) =
+        ((slotOf (p.mem.read (21 + i.toNat))).used i.toNat).getD
+          (Cada.Pool.usedFrom p.state (i.toNat + 1) (cap p.mem - (i.toNat + 1))) := by
+    intro i hi
+    rw [show cap p.mem - i.toNat = cap p.mem - (i.toNat + 1) + 1 by omega, Cada.Pool.usedFrom,
+      get i hi]
+    rfl
+  have odd : ∀ s : UInt64, s &&& 1 ≠ 0 ↔ s.toNat % 2 = 1 := fun s => by
+    have k : s.toNat &&& 1 = s.toNat % 2 := Nat.and_one_is_mod _
+    rw [ne_eq, ← UInt64.toNat_inj, UInt64.toNat_and]
+    simp only [UInt64.reduceToNat, k]; omega
+  induction i using usedFrom.induct (p := p) (c := c) (hc := hc) with
+  | case1 i h hi ha s h1 =>
+    have e : s = p.mem.read (21 + i.toNat) := by simp only [s, Mem.get_eq, (p.wf.slot_addr hi).1]
+    have o := (odd s).mp h1
+    have k := p.wf.slot _ hi
+    have g := lastGen_lt p.mem
+    rw [e] at o
+    unfold WordOk at k
+    rw [usedFrom, dite_eq_left h, ite_eq_left h1, step i hi]
+    refine ⟨by simp, by simp, ?_⟩
+    rw [slotOf_live.mpr (show _ = 2 * ((p.mem.read (21 + i.toNat)).toNat / 2) + 1 by omega)]
+    simp only [Pool.nextUsedReply, lastStatus_status, lastAnswer_status, lastAnswer_answer,
+      UInt64.toNat_zero, ite_true, Slot.used, Option.getD_some]
+    exact congrArg Reply.held ((congrArg (fun x : UInt64 => Handle.decode
+      (((x >>> (1 : UInt64)) <<< (16 : UInt64)) + i).toNat) e).trans (word i hi _ (by omega)))
+  | case2 i h hi ha s h1 h2 =>
+    have e : s = p.mem.read (21 + i.toNat) := by simp only [s, Mem.get_eq, (p.wf.slot_addr hi).1]
+    have o := mt (odd s).mpr h1
+    have h2' : 2 ^ 50 ≤ s.toNat := h2
+    have k := p.wf.slot _ hi
+    have g := lastGen_lt p.mem
+    rw [e] at o h2'
+    unfold WordOk at k
+    rw [usedFrom, dite_eq_left h, ite_eq_right h1, ite_eq_left h2, step i hi]
+    refine ⟨by simp, by simp, ?_⟩
+    have sl : slotOf (p.mem.read (21 + i.toNat)) =
+        .closed (((p.mem.read (21 + i.toNat)).toNat - 2 ^ 50) / 2) := by
+      unfold slotOf
+      rw [ite_eq_right o, ite_eq_right (by omega), ite_eq_right (by omega)]
+    have s4 : (4 : UInt64).toNat = 4 := rfl
+    rw [sl]
+    simp only [Pool.nextUsedReply, lastStatus_status, lastAnswer_status, lastAnswer_answer,
+      s4, Slot.used, Option.getD_some, ite_true, show ¬ (4 = 0) by decide, ite_false]
+    exact congrArg Reply.closed ((congrArg (fun x : UInt64 => Handle.decode
+      (((x >>> (1 : UInt64)) <<< (16 : UInt64)) + i).toNat) e).trans (word i hi _ (by omega)))
+  | case3 i h hi ha s h1 h2 ih =>
+    have e : s = p.mem.read (21 + i.toNat) := by simp only [s, Mem.get_eq, (p.wf.slot_addr hi).1]
+    have o := mt (odd s).mpr h1
+    have h2' : ¬ 2 ^ 50 ≤ s.toNat := h2
+    rw [e] at o h2'
+    have e1 : (i + 1).toNat = i.toNat + 1 := by
+      have := c.toNat_lt; have h : i.toNat < c.toNat := h
+      rw [UInt64.toNat_add]; simp; omega
+    have sl : (slotOf (p.mem.read (21 + i.toNat))).used i.toNat = none := by
+      unfold slotOf
+      rw [ite_eq_right o]
+      split
+      · rfl
+      · rw [ite_eq_left (by omega)]; rfl
+    rw [usedFrom, dite_eq_left h, ite_eq_right h1, ite_eq_right h2, step i hi, sl]
+    rw [e1] at ih
+    exact ih
+  | case4 i h =>
+    have h' : ¬ i.toNat < c.toNat := h
+    rw [usedFrom, dite_eq_right h, show cap p.mem - i.toNat = 0 by omega]
+    simp [Pool.nextUsedReply, Cada.Pool.usedFrom]
+
+theorem nextUsed_eq (p : Pool) (start : UInt64) :
+    Cada.Pool.exec p.state (.nextUsed start.toNat) =
+      ((nextUsed p start).state, (nextUsed p start).nextUsedReply) := by
+  have k := usedFrom_eq p (p.mem.get 2 (by have := p.wf.index.size_gt; simp; omega)) start
+    (by simp [cap])
+  have hl : p.state.capacity = cap p.mem := by simp [State.capacity, Pool.state, stateOf]
+  simp only [Cada.Pool.exec, Cada.Pool.nextUsed, hl]
+  exact Prod.ext k.1.symm k.2.2.symm
 
 /-- The first `n` handles in the batch's words. -/
 def Pool.written (p : Pool) (n : Nat) : List Handle :=
@@ -978,6 +1222,12 @@ inductive Call where
   | releaseHandle (h : UInt64)
   /-- `cada_pool_release_many`, after writing as many of these handles as the batch limit. -/
   | releaseMany (hs : List UInt64)
+  /-- `cada_pool_close`. -/
+  | close (h : UInt64)
+  /-- `cada_pool_reuse`. -/
+  | reuse (h : UInt64)
+  /-- `cada_pool_next_used`. -/
+  | nextUsed (start : UInt64)
   /-- `cada_pool_release_all`. -/
   | releaseAll
 
@@ -989,6 +1239,9 @@ def Call.run (p : Pool) : Call → Pool
   | .resolve h => Pool.resolve p h
   | .releaseHandle h => Pool.releaseHandle p h
   | .releaseMany hs => Pool.releaseMany (p.write 0 hs) (.ofNat (min hs.length p.limit))
+  | .close h => Pool.close p h
+  | .reuse h => Pool.reuse p h
+  | .nextUsed i => Pool.nextUsed p i
   | .releaseAll => Pool.releaseAll p
 
 /-- What a call answers, read from the pool it leaves. -/
@@ -999,6 +1252,9 @@ def Call.reply (p : Pool) : Call → Reply
   | .resolve _ => p.resolveReply
   | .releaseHandle _ => p.releaseHandleReply
   | .releaseMany _ => p.releaseManyReply
+  | .close _ => p.closeReply
+  | .reuse _ => p.reuseReply
+  | .nextUsed _ => p.nextUsedReply
   | .releaseAll => p.releaseAllReply
 
 /-- The specification's request for a call, in a pool with this batch limit. -/
@@ -1009,6 +1265,9 @@ def Call.request (limit : Nat) : Call → Request
   | .resolve h => .resolve (.decode h.toNat)
   | .releaseHandle h => .releaseHandle (.decode h.toNat)
   | .releaseMany hs => .releaseMany ((hs.take limit).map fun h => .decode h.toNat)
+  | .close h => .close (.decode h.toNat)
+  | .reuse h => .reuse (.decode h.toNat)
+  | .nextUsed i => .nextUsed i.toNat
   | .releaseAll => .releaseAll
 
 /-- Every call does what the specification says and answers what it answers. -/
@@ -1021,6 +1280,9 @@ theorem call_eq (p : Pool) (c : Call) :
   | resolve h => exact resolve_eq p h
   | releaseHandle h => exact releaseHandle_eq p h
   | releaseMany hs => exact write_releaseMany_eq p hs
+  | close h => exact close_eq p h
+  | reuse h => exact reuse_eq p h
+  | nextUsed i => exact nextUsed_eq p i
   | releaseAll => exact releaseAll_eq p
 
 /-- No call changes the batch limit. -/
@@ -1087,6 +1349,42 @@ theorem limit_run (p : Pool) (c : Call) : (c.run p).limit = p.limit := by
     rw [limit_status]
     exact (giveMany_spec _ _ _ _ _ _ _ _ _ _ _ _ 0 0 _ _ (Nat.le_refl _)).2.2.trans
       (write_spec hs p 0 (Nat.zero_le _)).2.1
+  | close h =>
+    show (close p h).limit = _
+    unfold close
+    simp only
+    split
+    next h1 =>
+      split
+      next h2 =>
+        have hi : (h &&& 0xffff).toNat < cap p.mem := by
+          simpa [cap, UInt64.lt_iff_toNat_lt] using h1
+        rw [Mem.get_eq, (p.wf.slot_addr hi).1] at h2
+        rw [limit_status]
+        simp only [Pool.limit, batch, (close_mark p.wf h hi h2 (by
+          have := p.wf.slot_addr hi; omega)).frame 3 (.inl (by omega))]
+      next => simp
+    next => simp
+  | reuse h =>
+    show (reuse p h).limit = _
+    unfold reuse
+    simp only
+    split
+    next h1 =>
+      split
+      next h2 =>
+        have hi : (h &&& 0xffff).toNat < cap p.mem := by
+          simpa [cap, UInt64.lt_iff_toNat_lt] using h1
+        have hd : (21 + (h &&& 0xffff)).toNat < p.mem.size := by
+          have := p.wf.slot_addr hi; omega
+        rw [Mem.get_eq, (p.wf.slot_addr hi).1] at h2
+        rw [limit_status]
+        obtain ⟨w, hi', g⟩ := reuse_spec p.wf h hi h2 hd
+        simp only [Pool.limit, batch, g.frame 3 (.inl (by omega)),
+          (reopen_mark p.wf h hi h2 hd).frame 3 (.inl (by omega))]
+      next => simp
+    next => simp
+  | nextUsed i => exact (usedFrom_eq p _ i _).2.1
   | releaseAll =>
     show (releaseAll p).limit = _
     unfold releaseAll
@@ -1122,6 +1420,31 @@ theorem released_handle_stale (p : Pool) (h : UInt64) (hh : p.state.Holds (.deco
   rw [run_eq, ← h1.1] at h3
   simp only [Cada.Pool.exec, h2.1, Prod.mk.injEq] at h3
   exact h3.2.symm
+
+/-- So does closing it. And the slot is not handed out before `reuse` is given that handle,
+whatever other calls follow. -/
+theorem closed_handle_stale (p : Pool) (h : UInt64) (hh : p.state.Holds (.decode h.toNat))
+    (cs : List Call) :
+    let q := cs.foldl Call.run (close p h)
+    (resolve q h).resolveReply = .refused .stale ∧
+      (.reuse (.decode h.toNat) ∉ cs.map (Call.request p.limit) →
+        ∀ x, Cada.Pool.take q.state = .ok x → x.1.index ≠ h.toNat % 65536) := by
+  intro q
+  obtain ⟨s', hs⟩ := (Cada.Pool.close_accepts_iff p.state _).mpr ⟨⟨_, rfl⟩, hh⟩
+  have h1 := close_eq p h
+  simp only [Cada.Pool.exec, hs, Prod.mk.injEq] at h1
+  have hl : (close p h).limit = p.limit := limit_run p (.close h)
+  have hc := (Cada.Pool.close_exact hs).2.1
+  have hk : s'.kind = .tagged (lastGen p.mem) := (Cada.Pool.close_step hs).1.1
+  have hq : q.state = Cada.Pool.run s' (cs.map (Call.request p.limit)) := by
+    rw [show q.state = _ from run_eq cs (close p h), ← h1.1, hl]
+  refine ⟨?_, fun hn x e => ?_⟩
+  · have h3 := resolve_eq q h
+    rw [hq] at h3
+    simp only [Cada.Pool.exec, (Cada.Pool.closed_refuses hk hc _).1, Prod.mk.injEq] at h3
+    exact h3.2.symm
+  · rw [hq] at e
+    exact Cada.Pool.closed_not_taken hc _ hn e
 
 /-- So does giving everything back: the compiled code refuses for ever each handle it
 issued before, whatever calls came between and follow. -/

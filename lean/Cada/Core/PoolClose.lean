@@ -1,0 +1,165 @@
+-- SPDX-License-Identifier: MIT
+import Cada.Core.Pool
+
+/-!
+# Slot pool: giving a slot back in two steps
+
+`close` ends a handle and keeps its slot out of use. `reuse` lets the slot be handed out
+again. `nextUsed` finds the slots that are held or closed.
+
+The word of a closed slot is even, so no handle matches it and `releaseAll` passes over it,
+and it is too large for a free one. So no other call has to know that slots can be closed.
+-/
+
+namespace Cada.Core.Pool
+
+/-- The word of a slot closed under a handle's generation. -/
+@[inline] def closedWord (h : UInt64) : UInt64 := (h >>> (16 : UInt64)) * 2 + 0x4000000000000
+
+theorem toNat_closedWord (h : UInt64) :
+    (closedWord h).toNat = 2 ^ 50 + h.toNat / 65536 * 2 := by
+  have := h.toNat_lt
+  have e : (h >>> (16 : UInt64)).toNat = h.toNat / 65536 := by simp [Nat.shiftRight_eq_div_pow]
+  unfold closedWord
+  rw [UInt64.toNat_add, UInt64.toNat_mul, e]; simp; omega
+
+/-- What a new word for slot `i` does, when the slot is not free before or after. -/
+structure Marked (m m' : Mem) (i : Nat) (v : UInt64) : Prop where
+  /-- Still a pool. -/
+  wf : Wf m'
+  /-- The slot has the word, and no other slot changed. -/
+  slots : ∀ j < cap m, m'.read (21 + j) = if j = i then v else m.read (21 + j)
+  /-- Nothing else changed. -/
+  frame : ∀ x, (x < 21 ∨ 21 + cap m ≤ x) → m'.read x = m.read x
+
+theorem Wf.mark {m : Mem} (h : Wf m) {i v : UInt64} (hi : i.toNat < cap m)
+    (hv : WordOk (lastGen m) v) (hf : freeWord v = false)
+    (h0 : freeWord (m.read (21 + i.toNat)) = false) (hd : (21 + i).toNat < m.size) :
+    Marked m (m.set (21 + i) v hd) i.toNat v := by
+  have ea := (h.slot_addr hi).1
+  have hle := h.index.le
+  have r : ∀ x, (m.set (21 + i) v hd).read x = if x = 21 + i.toNat then v else m.read x := by
+    intro x; rw [Mem.read_set, ea]
+  have es : (m.set (21 + i) v hd).size = m.size := Mem.size_set ..
+  generalize m.set (21 + i) v hd = m' at r es ⊢
+  have fr : ∀ x, (x < 21 ∨ 21 + cap m ≤ x) → m'.read x = m.read x := fun x hx => by
+    rw [r, ite_eq_right (by omega)]
+  have rs : ∀ j < cap m, m'.read (21 + j) = if j = i.toNat then v else m.read (21 + j) := by
+    intro j _
+    rw [r]
+    by_cases e : j = i.toNat
+    · rw [ite_eq_left (by omega), ite_eq_left e]
+    · rw [ite_eq_right (by omega), ite_eq_right e]
+  have ec : cap m' = cap m := by unfold cap; rw [fr 2 (.inl (by omega))]
+  have eb : batch m' = batch m := by unfold batch; rw [fr 3 (.inl (by omega))]
+  have eg : lastGen m' = lastGen m := by unfold lastGen; rw [fr 3 (.inl (by omega))]
+  refine ⟨⟨?_, by rw [eb, ec]; exact h.batch_le, ?_, fun j hj => ?_⟩, rs, fr⟩
+  · rw [ec]
+    refine h.index.frame es (fun x hx => fr x (by unfold InIndex at hx; omega)) fun j hj => ?_
+    rw [rs j hj]
+    split
+    next e => rw [e, h0, hf]
+    next => rfl
+  · unfold batchAt; rw [eb, ec, es]; exact h.room
+  · rw [ec] at hj
+    rw [rs j hj, eg]
+    split
+    · exact hv
+    · exact h.slot j hj
+
+theorem close_mark {m : Mem} (h : Wf m) (a : UInt64) (hi : (a &&& 0xffff).toNat < cap m)
+    (hw : m.read (21 + (a &&& 0xffff).toNat) = heldWord a)
+    (hd : (21 + (a &&& 0xffff)).toNat < m.size) :
+    Marked m (m.set (21 + (a &&& 0xffff)) (closedWord a) hd) (a &&& 0xffff).toNat (closedWord a) := by
+  have hs := h.slot _ hi
+  have hg := lastGen_lt m
+  rw [hw] at hs
+  unfold WordOk at hs
+  rw [toNat_heldWord] at hs
+  refine h.mark hi ?_ ?_ ?_ hd
+  · unfold WordOk; rw [toNat_closedWord]; omega
+  · unfold freeWord; rw [toNat_closedWord]; exact decide_eq_false (by omega)
+  · rw [hw]; unfold freeWord; rw [toNat_heldWord]; exact decide_eq_false (by omega)
+
+theorem reopen_mark {m : Mem} (h : Wf m) (a : UInt64) (hi : (a &&& 0xffff).toNat < cap m)
+    (hw : m.read (21 + (a &&& 0xffff).toNat) = closedWord a)
+    (hd : (21 + (a &&& 0xffff)).toNat < m.size) :
+    Marked m (m.set (21 + (a &&& 0xffff)) (heldWord a) hd) (a &&& 0xffff).toNat (heldWord a) := by
+  have hs := h.slot _ hi
+  have hg := lastGen_lt m
+  rw [hw] at hs
+  unfold WordOk at hs
+  rw [toNat_closedWord] at hs
+  refine h.mark hi ?_ ?_ ?_ hd
+  · unfold WordOk; rw [toNat_heldWord]; omega
+  · unfold freeWord; rw [toNat_heldWord]; exact decide_eq_false (by omega)
+  · rw [hw]; unfold freeWord; rw [toNat_closedWord]; exact decide_eq_false (by omega)
+
+/-- Ends a handle and keeps its slot out of use. -/
+@[export cada_pool_close]
+def close (p : Pool) (h : UInt64) : Pool :=
+  have hs := p.wf.index.size_gt
+  let i := h &&& 0xffff
+  if h1 : i < p.mem.get 2 (by simp; omega) then
+    have hi : i.toNat < cap p.mem := by simpa [cap, UInt64.lt_iff_toNat_lt] using h1
+    have ha := p.wf.slot_addr hi
+    if h2 : p.mem.get (21 + i) (by omega) = heldWord h then
+      have hd : (21 + i).toNat < p.mem.size := by omega
+      Pool.status ⟨p.mem.set (21 + i) (closedWord h) hd,
+        (close_mark p.wf h hi (by rw [Mem.get_eq, ha.1] at h2; exact h2) hd).wf⟩ 0
+    else p.status 2
+  else p.status 2
+
+/-- What `reuse` leaves behind: the slot is held again, and then given back. -/
+theorem reuse_spec {m : Mem} (h : Wf m) (a : UInt64) (hi : (a &&& 0xffff).toNat < cap m)
+    (hw : m.read (21 + (a &&& 0xffff).toNat) = closedWord a)
+    (hd : (21 + (a &&& 0xffff)).toNat < m.size) :
+    ∃ (w : Wf (m.set (21 + (a &&& 0xffff)) (heldWord a) hd))
+      (hi' : (a &&& 0xffff).toNat < cap (m.set (21 + (a &&& 0xffff)) (heldWord a) hd)),
+      Returned (m.set (21 + (a &&& 0xffff)) (heldWord a) hd) (giveBack _ w (a &&& 0xffff) hi')
+        (a &&& 0xffff).toNat := by
+  have k := reopen_mark h a hi hw hd
+  have ec : cap (m.set (21 + (a &&& 0xffff)) (heldWord a) hd) = cap m := by
+    unfold cap; rw [k.frame 2 (.inl (by omega))]
+  refine ⟨k.wf, by rw [ec]; exact hi, giveBack_spec k.wf _ _ ?_⟩
+  rw [k.slots _ hi, ite_eq_left rfl, toNat_heldWord]; omega
+
+/-- Lets the slot that was closed under a handle be handed out again. -/
+@[export cada_pool_reuse]
+def reuse (p : Pool) (h : UInt64) : Pool :=
+  have hs := p.wf.index.size_gt
+  let i := h &&& 0xffff
+  if h1 : i < p.mem.get 2 (by simp; omega) then
+    have hi : i.toNat < cap p.mem := by simpa [cap, UInt64.lt_iff_toNat_lt] using h1
+    have ha := p.wf.slot_addr hi
+    if h2 : p.mem.get (21 + i) (by omega) = closedWord h then
+      have hd : (21 + i).toNat < p.mem.size := by omega
+      have k := reuse_spec p.wf h hi (by rw [Mem.get_eq, ha.1] at h2; exact h2) hd
+      Pool.status ⟨giveBack (p.mem.set (21 + i) (heldWord h) hd) k.1 i k.2.1, k.2.2.wf⟩ 0
+    else p.status 2
+  else p.status 2
+
+/-- Finds the first slot from `i` on that is held or closed. The answer is its handle, and
+the status says which: 0 held, 4 closed. -/
+def usedFrom (p : Pool) (c i : UInt64) (hc : c.toNat = cap p.mem) : Pool :=
+  if h : i < c then
+    have hi : i.toNat < cap p.mem := by rw [← hc]; exact h
+    have ha := p.wf.slot_addr hi
+    let s := p.mem.get (21 + i) (by omega)
+    let a := ((s >>> (1 : UInt64)) <<< (16 : UInt64)) + i
+    if s &&& 1 ≠ 0 then (p.answer a).status 0
+    else if 0x4000000000000 ≤ s then (p.answer a).status 4
+    else usedFrom p c (i + 1) hc
+  else p.status 1
+termination_by c.toNat - i.toNat
+decreasing_by
+  have := c.toNat_lt
+  rw [UInt64.toNat_add]; simp; omega
+
+/-- Finds the first slot from `start` on that is held or closed. -/
+@[export cada_pool_next_used]
+def nextUsed (p : Pool) (start : UInt64) : Pool :=
+  have hs := p.wf.index.size_gt
+  usedFrom p (p.mem.get 2 (by simp; omega)) start (by simp [cap])
+
+end Cada.Core.Pool

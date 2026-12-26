@@ -16,6 +16,11 @@ A pool is one of two kinds:
 * a `plain` pool counts nothing and retires nothing. Its slots are named by
   index alone, and only inside the process, where the Rust face makes the name
   a non-`Copy` value. The region heap's slabs are plain pools.
+
+A holder can give a slot of a tagged pool back in one step or in two. `releaseHandle`
+frees it at once. `close` ends the handle but keeps the slot out of use, for as long as
+something else, such as a device, may still work on what the slot stands for. `reuse` then
+frees it.
 -/
 
 namespace Cada.Pool
@@ -48,6 +53,8 @@ inductive Slot where
   | free (generation : Nat)
   /-- Held under this generation. -/
   | live (generation : Nat)
+  /-- Given back from this generation, but not to be handed out before `reuse`. -/
+  | closed (generation : Nat)
   /-- Out of generations, never used again. -/
   | retired
   deriving DecidableEq, Repr
@@ -64,14 +71,21 @@ def isLive : Slot → Bool
   | live _ => true
   | _ => false
 
+/-- The slot waits for `reuse`. -/
+def isClosed : Slot → Bool
+  | closed _ => true
+  | _ => false
+
 /-- The slot is out of generations. -/
 def isRetired : Slot → Bool
   | retired => true
   | _ => false
 
-/-- The slot's generation is one the pool uses, and only a tagged pool retires slots. -/
+/-- The slot's generation is one the pool uses, and only a tagged pool closes or retires
+slots. -/
 def Ok (kind : Kind) : Slot → Prop
   | free g | live g => g ≤ kind.last
+  | closed g => kind ≠ .plain ∧ g ≤ kind.last
   | retired => kind ≠ .plain
 
 end Slot
@@ -135,6 +149,9 @@ def freeCount (s : State) : Nat := s.slots.countP Slot.isFree
 /-- Number of held slots. -/
 def liveCount (s : State) : Nat := s.slots.countP Slot.isLive
 
+/-- Number of closed slots. -/
+def closedCount (s : State) : Nat := s.slots.countP Slot.isClosed
+
 /-- Number of retired slots. -/
 def retiredCount (s : State) : Nat := s.slots.countP Slot.isRetired
 
@@ -143,6 +160,12 @@ def Live (s : State) (i : Nat) : Prop := ∃ g, s.slots[i]? = some (.live g)
 
 /-- Slot `i` is held under exactly this handle. -/
 def Holds (s : State) (h : Handle) : Prop := s.slots[h.index]? = some (.live h.generation)
+
+/-- Slot `i` was closed under exactly this handle, and waits for `reuse`. -/
+def Closed (s : State) (h : Handle) : Prop := s.slots[h.index]? = some (.closed h.generation)
+
+/-- Slot `i` is out: held, or closed and not free again yet. -/
+def Used (s : State) (i : Nat) : Prop := s.Live i ∨ ∃ g, s.slots[i]? = some (.closed g)
 
 /-- What every reachable state satisfies. -/
 def Invariant (s : State) : Prop :=
@@ -237,12 +260,28 @@ def releaseEach (s : State) : List Handle → Nat × State
     | .error _ => releaseEach s hs
     | .ok s' => let r := releaseEach s' hs; (r.1 + 1, r.2)
 
+/-- Ends a handle, if it is current, and keeps its slot out of use. -/
+def close (s : State) (h : Handle) : Except Refusal State :=
+  match resolve s h with
+  | .ok i => .ok { s with slots := s.slots.set i (.closed h.generation) }
+  | .error r => .error r
+
+/-- Lets the slot that was closed under this handle be handed out again. -/
+def reuse (s : State) (h : Handle) : Except Refusal State :=
+  match s.kind with
+  | .plain => .error .untagged
+  | .tagged _ =>
+    if s.slots[h.index]? = some (.closed h.generation) then
+      .ok { s with slots := s.slots.set h.index (s.kind.next h.generation) }
+    else .error .stale
+
 /-- What a slot becomes when whoever holds it loses it. -/
 def Slot.ended (kind : Kind) : Slot → Slot
   | .live g => kind.next g
   | x => x
 
-/-- Gives back every held slot, whoever holds it. This is how a pool starts again
+/-- Gives back every held slot, whoever holds it. A closed slot stays closed. This is how a
+pool starts again
 over its own memory: the generations go on, so in a tagged pool a handle from
 before stays refused. In a plain pool nothing tells an old name from a new one, so
 its owner must first have forgotten every slot. -/
@@ -266,6 +305,12 @@ inductive Request where
   | releaseHandle (h : Handle)
   /-- Give back the slots that several handles name. -/
   | releaseMany (hs : List Handle)
+  /-- End a handle, and keep its slot out of use. -/
+  | close (h : Handle)
+  /-- Let a closed slot be handed out again. -/
+  | reuse (h : Handle)
+  /-- Which is the first slot from here on that is held or closed? -/
+  | nextUsed (start : Nat)
   /-- Give every held slot back. -/
   | releaseAll
   deriving DecidableEq, Repr
@@ -276,6 +321,12 @@ inductive Reply where
   | taken (hs : List Handle)
   /-- The slot named. -/
   | slot (index : Nat)
+  /-- A held slot. -/
+  | held (h : Handle)
+  /-- A closed slot. -/
+  | closed (h : Handle)
+  /-- There is no such slot. -/
+  | none
   /-- How many slots came back. -/
   | released (n : Nat)
   /-- Done. -/
@@ -283,6 +334,22 @@ inductive Reply where
   /-- Refused. -/
   | refused (r : Refusal)
   deriving DecidableEq, Repr
+
+/-- What `nextUsed` says of slot `i`, if it is held or closed. -/
+def Slot.used (i : Nat) : Slot → Option Reply
+  | .live g => some (.held ⟨i, g⟩)
+  | .closed g => some (.closed ⟨i, g⟩)
+  | _ => none
+
+/-- The held or closed slot with the lowest index that is `i` or more. The number is how
+many slots to look at. -/
+def usedFrom (s : State) (i : Nat) : Nat → Reply
+  | 0 => .none
+  | n + 1 => ((s.slots[i]?).bind (Slot.used i)).getD (usedFrom s (i + 1) n)
+
+/-- The first held or closed slot from `start` on. With this a caller finds every slot that
+is out, also one whose holder forgot it. -/
+def nextUsed (s : State) (start : Nat) : Reply := usedFrom s start (s.capacity - start)
 
 /-- One call. -/
 def exec (s : State) : Request → State × Reply
@@ -311,15 +378,26 @@ def exec (s : State) : Request → State × Reply
     | .ok s' => (s', .done)
     | .error r => (s, .refused r)
   | .releaseMany hs => ((releaseEach s hs).2, .released (releaseEach s hs).1)
+  | .close h =>
+    match close s h with
+    | .ok s' => (s', .done)
+    | .error r => (s, .refused r)
+  | .reuse h =>
+    match reuse s h with
+    | .ok s' => (s', .done)
+    | .error r => (s, .refused r)
+  | .nextUsed i => (s, nextUsed s i)
   | .releaseAll => (releaseAll s, .done)
 
 /-- Any sequence of calls. -/
 def run (s : State) (reqs : List Request) : State := reqs.foldl (fun s r => (exec s r).1) s
 
-/-- Number of slots that one call gives back. -/
+/-- Number of slots that one call gives back for the next holder. A closed slot comes back
+with `reuse`. -/
 def released (s : State) : Request → Nat
   | .releaseAll => s.liveCount
   | .releaseMany hs => (releaseEach s hs).1
+  | .close _ => 0
   | r => if (exec s r).2 = .done then 1 else 0
 
 /-- Number of slots given back in a run. -/

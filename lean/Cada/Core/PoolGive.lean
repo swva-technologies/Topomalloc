@@ -31,8 +31,7 @@ structure Giving (m : Mem) (j w : UInt64) : Prop where
   /-- As in `Wf`. -/
   room : batchAt m + batch m ≤ m.size
   /-- As in `Wf`. -/
-  slot : ∀ i < cap m, (m.read (21 + i)).toNat ≤ 2 * lastGen m + 1 ∨
-    (m.read (21 + i)).toNat = 2 ^ 49
+  slot : ∀ i < cap m, WordOk (lastGen m) (m.read (21 + i))
 
 theorem Giving.sizes {m : Mem} {j w : UInt64} (h : Giving m j w) :
     cap m ≤ 65536 ∧ wordsFor (cap m) ≤ 1024 ∧ 21 < m.size :=

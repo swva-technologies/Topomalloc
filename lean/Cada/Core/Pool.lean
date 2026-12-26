@@ -19,7 +19,8 @@ in the caller's words:
 | `21 + cap + ⌈cap / 64⌉ …` | the handles of the last batch |
 
 A slot's word is `2 g` when it is free and its next holder gets generation `g`,
-`2 g + 1` when it is held under generation `g`, and `2 ^ 49` once it has retired.
+`2 g + 1` when it is held under generation `g`, `2 ^ 50 + 2 g` while it is closed under
+generation `g`, and `2 ^ 49` once it has retired.
 
 A `Pool` is memory with a proof that it holds a well-formed pool, so every call
 starts from one and leaves one. A proof has no form at run time: the compiled
@@ -31,6 +32,12 @@ namespace Cada.Core.Pool
 
 /-- The slot can be taken. -/
 noncomputable def freeWord (w : UInt64) : Bool := decide (w.toNat % 2 = 0 ∧ w.toNat < 2 ^ 49)
+
+/-- The words a slot may have, in a pool whose last generation is `last`: free, held,
+retired or closed. -/
+abbrev WordOk (last : Nat) (w : UInt64) : Prop :=
+  w.toNat ≤ 2 * last + 1 ∨ w.toNat = 2 ^ 49 ∨
+    (w.toNat % 2 = 0 ∧ 2 ^ 50 ≤ w.toNat ∧ w.toNat ≤ 2 ^ 50 + 2 * last)
 
 /-- The capacity a pool's memory states. -/
 noncomputable def cap (m : Mem) : Nat := (m.read 2).toNat
@@ -56,8 +63,7 @@ structure Wf (m : Mem) : Prop where
   /-- Everything is inside the memory. -/
   room : batchAt m + batch m ≤ m.size
   /-- Every slot's word is one of the three forms, and no generation is above the last. -/
-  slot : ∀ i < cap m, (m.read (21 + i)).toNat ≤ 2 * lastGen m + 1 ∨
-    (m.read (21 + i)).toNat = 2 ^ 49
+  slot : ∀ i < cap m, WordOk (lastGen m) (m.read (21 + i))
 
 /-- The memory holds an index. -/
 theorem Wf.indexed {m : Mem} (h : Wf m) : Indexed m := ⟨_, _, h.index⟩
@@ -91,7 +97,9 @@ theorem Wf.outside {m : Mem} (h : Wf m) {i v : UInt64} (hd : i.toNat < m.size)
       (fun j _ => by rw [r _ (by omega) (by omega)])
   · unfold batchAt; rw [eb, ec, Mem.size_set]; exact h.room
   · intro j hj; rw [ec] at hj
-    unfold lastGen; rw [r _ (by omega) (by omega), e3]; exact h.slot j hj
+    rw [show lastGen (m.set i v hd) = lastGen m by unfold lastGen; rw [e3],
+      r _ (by omega) (by omega)]
+    exact h.slot j hj
 
 /-- Writes the status word. -/
 @[inline] def Pool.status (p : Pool) (v : UInt64) : Pool :=
@@ -135,8 +143,7 @@ structure Handed (m m' : Mem) (i dst : Nat) : Prop where
 theorem wf_of_updated {m m' : Mem}
     (u : Updated m m' (cap m) (fun i => freeWord (m.read (21 + i)))) (hb : batch m ≤ cap m)
     (hr : batchAt m + batch m ≤ m.size)
-    (hs : ∀ i < cap m, (m.read (21 + i)).toNat ≤ 2 * lastGen m + 1 ∨
-      (m.read (21 + i)).toNat = 2 ^ 49) :
+    (hs : ∀ i < cap m, WordOk (lastGen m) (m.read (21 + i))) :
     Wf m' ∧ m'.size = m.size ∧ (∀ i < cap m, m'.read (21 + i) = m.read (21 + i)) ∧
       ∀ x, (x < 4 ∨ batchAt m ≤ x) → m'.read x = m.read x := by
   have fr : ∀ x, (x < 4 ∨ batchAt m ≤ x) → m'.read x = m.read x := fun x hx => by
@@ -219,7 +226,7 @@ theorem issueAt_spec {m : Mem} (h : Wf m) (I : UInt64) (hi : I.toNat < cap m)
     rw [ec] at hj
     rw [rs j hj, eg]
     split
-    · rw [odd]; omega
+    · unfold WordOk; rw [odd]; omega
     · exact h.slot j hj
 
 /-- Where the handles of a batch go, computed. -/
@@ -261,19 +268,19 @@ as a handle with the last generation. -/
 /-- It is even, and its generation is at most the last, or it is the word of a retired
 slot. -/
 theorem toNat_nextWord {m : Mem} {s : UInt64}
-    (hs : s.toNat ≤ 2 * lastGen m + 1 ∨ s.toNat = 2 ^ 49) (hl : s.toNat % 2 = 1) :
-    ((nextWord s (m.read 3)).toNat ≤ 2 * lastGen m + 1 ∨ (nextWord s (m.read 3)).toNat = 2 ^ 49) ∧
+    (hs : WordOk (lastGen m) s) (hl : s.toNat % 2 = 1) :
+    WordOk (lastGen m) (nextWord s (m.read 3)) ∧
       (nextWord s (m.read 3)).toNat =
         if s.toNat / 2 < lastGen m then s.toNat + 1 else 2 ^ 49 := by
   have hg := lastGen_lt m
   have e : s = heldWord (m.read 3) ↔ s.toNat = 2 * lastGen m + 1 := by
     rw [← UInt64.toNat_inj, toNat_heldWord]; unfold lastGen; omega
   have e1 : (s + 1).toNat = s.toNat + 1 := by rw [UInt64.toNat_add]; simp; omega
-  unfold nextWord
+  unfold nextWord WordOk
   by_cases h : s = heldWord (m.read 3)
   · have := e.mp h
     rw [ite_eq_left h, ite_eq_right (by omega)]
-    exact ⟨.inr rfl, rfl⟩
+    exact ⟨.inr (.inl rfl), rfl⟩
   · have := mt e.mpr h
     rw [ite_eq_right h, ite_eq_left (by omega), e1]
     exact ⟨.inl (by omega), rfl⟩
