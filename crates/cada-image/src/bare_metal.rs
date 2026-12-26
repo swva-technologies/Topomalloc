@@ -89,7 +89,7 @@ extern "C" fn run() -> ! {
     // SAFETY: `run` is entered once and makes the only reference to the arena.
     let memory = unsafe { &mut *ARENA.0.get() };
     let mut out = Console;
-    let pool = report("pool", [BUDGET; 13], &mut out, || {
+    let pool = report("pool", POOL_BUDGETS, &mut out, || {
         let calls = pool::replay::replay::<pool::replay::Linked>(memory)?;
         pool::replay::replay::<pool::replay::Written>(memory)?;
         let costs = [
@@ -118,6 +118,16 @@ extern "C" fn run() -> ! {
     });
     stop(u64::from(!(pool && tree && heap)))
 }
+
+/// The budgets of the pool's rows. A row that finds all slots in use makes one call for each
+/// and one more.
+const POOL_BUDGETS: [u64; 16] = {
+    let mut budgets = [BUDGET; 16];
+    budgets[13] = 2 * BUDGET;
+    budgets[14] = 65 * BUDGET;
+    budgets[15] = 4097 * BUDGET;
+    budgets
+};
 
 /// The budgets of the block tree's rows. `plan_merge` and the rows for each block pass
 /// over a tree node by node. That loop costs the core more than Rust, and its calls are made
@@ -172,7 +182,7 @@ fn report<const N: usize>(
 
 /// Measures each call on a pool with its low half taken, so that a take passes
 /// through every level of the index.
-fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<13>> {
+fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<16>> {
     use pool::replay::Subject;
     let mut pool = M::start(memory, CAPACITY, BATCH, (0, (1 << 48) - 1))?;
     for _ in 0..CAPACITY / 2 {
@@ -223,7 +233,8 @@ fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<13>>
     let back = pool.release_many(&batch);
     let back_many = (retired() - start) * CALLS;
     good &= back == BATCH as usize;
-    let [close, reuse, next] = measure_two_steps(&mut pool, &mut handles)?;
+    let [close, reuse, none_used, one_used, some_used, all_used] =
+        measure_two_steps(&mut pool, &mut handles)?;
     if !good || !none || given != CALLS / 10 * u64::from(BATCH) + CALLS / 100 * 16 {
         return None;
     }
@@ -240,25 +251,60 @@ fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<13>>
         ("release_all, for each slot of the pool", all),
         ("close", close.saturating_sub(empty)),
         ("reuse, after close", reuse.saturating_sub(empty)),
-        ("next_used, for each slot that is passed", next),
+        ("next_used, to find all: none of 4,096", none_used),
+        ("next_used, to find all: 1 of 4,096", one_used),
+        ("next_used, to find all: 64 of 4,096", some_used),
+        ("next_used, to find all: 4,096 of 4,096", all_used),
     ])
 }
 
-/// Closes slots of a pool, lets them be used again, and looks for one in a pool that then has
-/// 4,096 free slots. `handles` name all that are held. A function of its own, so that
-/// the code around the other measurements stays as it is.
+/// Closes slots of a pool of 4,096 and lets them be used again. Then finds all slots in use,
+/// with none, one, one in each group of 64, and all of them. `handles` name all that are
+/// held. A function of its own, so that the code around the other measurements stays as it
+/// is.
 #[inline(never)]
 fn measure_two_steps(
     pool: &mut impl pool::replay::Subject,
     handles: &mut [u64; CALLS as usize],
-) -> Option<[u64; 3]> {
+) -> Option<[u64; 6]> {
     let mut good = true;
     let close = count(handles, |h| good &= pool.close(*h).is_some());
     let reuse = count(handles, |h| good &= pool.reuse(*h).is_some());
+    let none = walk(pool, 0)?;
+    while pool.take().is_some() {}
+    let all = walk(pool, 4096)?;
+    keep(pool, |i| i % 64 == 63)?;
+    let some = walk(pool, 64)?;
+    keep(pool, |i| i == 4095)?;
+    let one = walk(pool, 1)?;
+    good.then_some([close, reuse, none, one, some, all])
+}
+
+/// The instructions to find every slot in use, if there are this many: one call for each
+/// and one that finds no more.
+#[inline(never)]
+fn walk(pool: &mut impl pool::replay::Subject, used: u32) -> Option<u64> {
+    let (mut from, mut found) = (0, 0);
     let start = retired();
-    good &= pool.next_used(0).is_none();
-    let next = (retired() - start) * CALLS / 4096;
-    good.then_some([close, reuse, next])
+    while let Some((_, handle)) = pool.next_used(from) {
+        from = (handle & 0xffff) as u32 + 1;
+        found += 1;
+    }
+    let cost = (retired() - start) * CALLS;
+    (found == used).then_some(cost)
+}
+
+/// Gives back every held slot but these.
+fn keep(pool: &mut impl pool::replay::Subject, these: impl Fn(u64) -> bool) -> Option<()> {
+    let mut from = 0;
+    while let Some((_, handle)) = pool.next_used(from) {
+        let i = handle & 0xffff;
+        from = i as u32 + 1;
+        if !these(i) {
+            pool.release(handle)?;
+        }
+    }
+    Some(())
 }
 
 /// Measures each call on a tree with half of its first root taken in smallest

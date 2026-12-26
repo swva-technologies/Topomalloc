@@ -530,7 +530,9 @@ impl<'a, T> Pool<'a, T> {
     /// assert_eq!(pool.take().unwrap().index(), 3);
     /// ```
     ///
-    /// This passes over the slots one by one, so it is not for a hot path.
+    /// This passes over 64 free slots in one step, and over retired ones one by one. In the
+    /// largest pool that is up to 1,024 steps before it finds a slot, so on a hot path count
+    /// what your pool can cost.
     pub fn next_used(&mut self, from: u32) -> Option<Used> {
         // SAFETY: as in `take`.
         unsafe { linked::cada_pool_next_used(self.memory.as_mut_ptr(), from.into()) };
@@ -923,6 +925,50 @@ mod tests {
             }
         }
         assert_eq!(find(&mut pool), []);
+    }
+
+    #[test]
+    fn the_first_slot_that_is_out_is_found_from_every_index() {
+        // The last group has 64 slots, 1 slot, 2 slots or 63.
+        for capacity in [1_u16, 63, 64, 65, 130, 192, 255] {
+            let mut memory = std::vec![0; 600];
+            let range = Generations::new(0, 1).unwrap();
+            let size = capacity.into();
+            let mut pool = Pool::<()>::start_in(&mut memory, size, 1, range).unwrap();
+            let mut seed = u32::from(capacity);
+            for sparse in [2, 5, 40, 400] {
+                // Take what is free, then give most of it back. Slots retire on the way.
+                while pool.take().is_ok() {}
+                let mut expected = std::vec![None; capacity.into()];
+                for index in 0..capacity {
+                    let Some(used) = pool.next_used(index.into()).filter(|u| u.index() == index)
+                    else {
+                        continue; // retired
+                    };
+                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    expected[usize::from(index)] = match (used, (seed >> 16) % sparse) {
+                        (Used::Held(handle), 0) => {
+                            pool.close_handle(handle).unwrap();
+                            Some(Used::Closed(handle))
+                        }
+                        (Used::Held(_) | Used::Closed(_), 1) => Some(used),
+                        (Used::Held(handle), _) => {
+                            pool.release_handle(handle).unwrap();
+                            None
+                        }
+                        (Used::Closed(handle), _) => {
+                            pool.reuse_handle(handle).unwrap();
+                            None
+                        }
+                    };
+                }
+                for from in 0..usize::from(capacity) + 70 {
+                    let first = expected.iter().skip(from).find_map(|&used| used);
+                    assert_eq!(pool.next_used(from as u32), first, "{capacity} {from}");
+                }
+                assert_eq!(pool.next_used(u32::MAX), None);
+            }
+        }
     }
 
     #[test]

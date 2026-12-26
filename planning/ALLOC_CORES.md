@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Proved allocator cores for Odo
 
-**Status (2026-12-26, v0.14.0):** specifications written and every statement below
+**Status (2026-12-26, v0.14.1):** specifications written and every statement below
 proved. All three cores run: each is proved to match its specification and linked into
 Rust. Odo can pin them. Ten calls and a choice of generations beyond the first brief are
 done too, for what Odo's plan needs. The Linux allocator that this repository used to hold was
@@ -133,6 +133,7 @@ proofs are in `lean/Cada/Refinement/Pool.lean`.
 |------|---------|
 | Each call changes the state and answers as the specification does, on every argument | `take_eq`, `takeMany_eq`, `takeRun_eq`, `resolve_eq`, `releaseHandle_eq`, `releaseMany_eq`, `close_eq`, `reuse_eq`, `nextUsed_eq`, `releaseAll_eq` |
 | Writing handles in the batch's words disturbs nothing, and `cada_pool_release_many` gives back what they name | `write_spec`, `write_releaseMany_eq` |
+| `cada_pool_next_used` finds the first slot from any index on that is held or closed, or none, and changes nothing | `nextUsed_first` |
 | So does any sequence of calls | `run_eq` |
 | Starting works over any large enough memory, for exactly the possible shapes | `start_eq`, `poolWords_valid`, `toNat_poolWords` |
 | A handle given back is refused for ever, also when everything is given back at once | `released_handle_stale`, `releaseAll_handle_stale` |
@@ -168,7 +169,7 @@ is in word 0 (0 done, 1 exhausted or none, 2 stale, 3 no such run, 4 found a clo
 `T` names the pool, so another pool's slot does not fit.
 
 **Bookkeeping.** `8 * (21 + capacity + ceil(capacity / 64) + batch)` bytes, all in the
-caller's memory. The compiled core is 4,404 bytes of code and no data.
+caller's memory. The compiled core is 4,644 bytes of code and no data.
 
 | Slots | Batch | Bytes |
 |------:|------:|------:|
@@ -182,8 +183,14 @@ caller's memory. The compiled core is 4,404 bytes of code and no data.
 leaf word it uses up. `release_many(k)` loops `min(k, batch)` times. Both keep a copy of one
 leaf word of the index and write the index only when they go to another. `take_run(k)` passes over the leaf words of
 the index once, `ceil(capacity / 64)` of them with at most 6 steps for each, and then loops `k`
-times. `release_all` loops once per slot, `next_used` once per slot that it passes and `start`
-once per word.
+times. `release_all` loops once per slot and `start` once per word.
+
+`next_used` reads the slot it starts from. If that is not held or closed, it reads the leaf
+words from there on, one for each group of 64 slots. A set bit there is a free slot, so a bit
+that is not set is a slot that is held, closed or retired, and the slot's own word says which.
+So a call takes at most `ceil(capacity / 64)` steps, and one more for each retired slot that it
+passes. The index has no bit that sets retired slots apart, because every call that retires
+or takes a slot would pay to keep it.
 
 **Instructions per call.** Measured by `cargo xtask image` on QEMU's Cortex-A76, on a
 pool of 8,192 slots with the lower half taken, averaged over 1,000 calls (100 for
@@ -199,12 +206,23 @@ directly in Rust. These are instruction counts, not times; nothing has run on th
 | `release`, refused as stale | 17.0 | 21.0 |
 | `take_many`, 32 slots | 854.6 | 972.2 |
 | `release_many`, 32 slots | 972.0 | 1,027.0 |
-| `take_run`, 16 slots | 1,625.5 | 1,863.7 |
+| `take_run`, 16 slots | 1,625.9 | 1,863.6 |
 | `take_run`, refused, for each group of 64 | 8.5 | 10.4 |
 | `release_all`, for each slot of the pool | 21.1 | 22.1 |
 | `close` | 19.0 | 21.0 |
 | `reuse` | 35.1 | 39.1 |
-| `next_used`, for each slot that is passed | 7.0 | 9.0 |
+
+Finding every slot in use in a pool of 4,096 slots takes one call of `next_used` for each, and
+one that finds no more. These are the instructions of all the calls together, with the code
+around them. In the second row the slot is the last, and in the third there is one in each
+group of 64. Until 0.14.0 the core read the slots one by one.
+
+| Slots in use | Before | Compiled from Lean | Written in Rust |
+|-------------:|-------:|-------------------:|----------------:|
+| 0 | 28,698 | 615 | 676 |
+| 1 | 28,713 | 645 | 701 |
+| 64 | 29,847 | 3,543 | 3,285 |
+| 4,096 | 102,423 | 81,943 | 110,613 |
 
 The rows of `take_run` include passing over the groups before the run, which are full. The
 row of a refusal is one call divided by the 128 groups, all full. The `release_all` row is one
@@ -516,6 +534,7 @@ they hold, which the brief did not spell out.
 | 13 | Block tree: prove the limit on divided blocks for the code that runs | done | Y8, for MM6.3 |
 | 14 | Pool: take batches a word at a time, and give back in batches | done | |
 | 15 | Pool: give a slot back in two steps, and find the slots that are out | done | device work in flight when a client goes away |
+| 16 | Pool: pass over 64 free slots at a time when looking for slots that are out | done | MM4.3, MM4.5 |
 
 A call that hands out a block at an address the caller picks is not needed. `commit`
 already accepts any split and take that fits the tree, and a range that must go to one
