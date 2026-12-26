@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT
 import Cada.Spec.Block
 import Cada.Spec.BlockTree
+import Cada.Spec.Rebuild
 import Cada.Spec.Pool
 import Cada.Spec.PoolTicket
 import Cada.Spec.Heap
@@ -9,6 +10,7 @@ import Cada.Theorems.BlockTree
 import Cada.Theorems.Placement
 import Cada.Theorems.Admission
 import Cada.Theorems.Division
+import Cada.Theorems.Rebuild
 import Cada.Theorems.Pool
 import Cada.Theorems.PoolCounts
 import Cada.Theorems.PoolTicket
@@ -37,6 +39,7 @@ import Cada.Core.TreeMerge
 import Cada.Core.TreeTake
 import Cada.Core.TreePlace
 import Cada.Core.TreeStart
+import Cada.Core.TreeRebuild
 import Cada.Core.SlotBits
 import Cada.Core.Links
 import Cada.Core.HeapWords
@@ -56,6 +59,7 @@ import Cada.Refinement.Pool
 import Cada.Refinement.PoolTicket
 import Cada.Refinement.BlockTree
 import Cada.Refinement.Division
+import Cada.Refinement.Rebuild
 import Cada.Refinement.Heap
 
 /-!

@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
-import Cada.Spec.BlockTree
+import Cada.Spec.Rebuild
 
 /-!
 Runs the block tree's specification on pseudo-random requests and prints what it
@@ -9,8 +9,11 @@ does for the pool.
 The output is decimal numbers. A run is `smallest roots`, an offset and an order for
 each root, a number of blocks to place at start and an order for each, and then a
 status: 0 if they were placed, and 1 if not, which ends the run. The offset of each
-block follows, then a number of calls, and then the calls. A call is one of these,
-and then its answer:
+block follows, then a number of calls, and then the calls. After them comes a number of
+lists of leaves to make the tree again from, over the same roots. A list is the number of
+leaves, an offset, an order and 0 for free or 1 for held for each, and then a status. When
+that is 0, a number of calls on the new tree follows, and then the calls. A call is one of
+these, and then its answer:
 
 * `0 order` for plan. The answer is a status and, when that is 0, a step: its
   number, offset and order.
@@ -171,7 +174,59 @@ def drawDemands (minOrder : Nat) (roots : List Block) (n : Nat) (seed : UInt64) 
   ((List.range n).foldl step
     ([], { tree := ⟨minOrder, roots.map (·, .free)⟩, seed : Gen })).1
 
-/-- One run. Calls alternate between mostly taking and mostly giving back. -/
+/-- Leaves of the tree to rebuild from: all of them in another order, and often one of them
+is lost, doubled, misplaced or marked the other way. -/
+def drawLeaves (g : Gen) : List Leaf × Gen :=
+  let leaves := g.tree.leaves
+  let (turn, g) := draw g (max 1 leaves.length)
+  let leaves := leaves.drop turn ++ leaves.take turn
+  let (back, g) := draw g 2
+  let leaves := if back = 0 then leaves else leaves.reverse
+  let (i, g) := draw g (max 1 leaves.length)
+  let (kind, g) := draw g 6
+  match kind, leaves[i]? with
+  | 0, _ => (leaves.eraseIdx i, g)
+  | 1, some l => (l :: leaves, g)
+  | 2, _ =>
+    let (b, g) := drawBlock g
+    (leaves.modify i ({ · with block := ⟨b.offset % offsetLimit, b.order⟩ }), g)
+  | 3, _ => (leaves.modify i fun l => { l with held := !l.held }, g)
+  | 4, some ⟨⟨o, k + 1⟩, h⟩ => (⟨⟨o, k⟩, h⟩ :: ⟨⟨o + 2 ^ k, k⟩, !h⟩ :: leaves.eraseIdx i, g)
+  | _, _ => (leaves, g)
+
+/-- What a list of leaves is refused for. -/
+def unfitStatus : Unfit → Nat
+  | .badConfig => 1
+  | .badLeaf => 4
+  | .gap => 7
+
+/-- Prints this many calls and gives back the state after them. They alternate between mostly
+taking and mostly giving back. -/
+def printCalls (g : Gen) (count : Nat) : IO Gen := do
+  let mut lines : Array String := #[]
+  let mut g := g
+  for i in [0:count] do
+    let (line, g') := call g (if i % 200 < 100 then 7 else 3)
+    unless line.isEmpty do lines := lines.push line
+    g := g'
+  IO.println s!"{lines.size}"
+  for line in lines do IO.println line
+  return g
+
+/-- Rebuilds the tree, and goes on with the new one if there is one. -/
+def printRebuild (g : Gen) : IO Gen := do
+  let (leaves, g) := drawLeaves g
+  IO.println s!"{leaves.length}"
+  for ⟨b, held⟩ in leaves do IO.println s!"{b.offset} {b.order} {if held then 1 else 0}"
+  match fromBlocks g.tree.config leaves with
+  | .error why =>
+    IO.println s!"{unfitStatus why}"
+    return g
+  | .ok tree =>
+    IO.println "0"
+    printCalls { g with tree, next := none } 20
+
+/-- One run: a tree with blocks placed, calls on it, and rebuilds of it. -/
 def printRun (minOrder : Nat) (roots : List Block) (orders : List Nat) (count : Nat)
     (seed : UInt64) : IO Unit := do
   unless (start ⟨minOrder, roots⟩).isOk do throw (IO.userError "no such block tree")
@@ -182,14 +237,10 @@ def printRun (minOrder : Nat) (roots : List Block) (orders : List Nat) (count : 
     | IO.println "1"
   let offset := fun i => (placed.find? (·.1.tag = i)).elim 0 (·.2.offset)
   IO.println s!"0 {" ".intercalate ((List.range orders.length).map fun i => s!"{offset i}")}"
-  let mut lines : Array String := #[]
-  let mut g : Gen := { tree, seed }
-  for i in [0:count] do
-    let (line, g') := call g (if i % 200 < 100 then 7 else 3)
-    unless line.isEmpty do lines := lines.push line
-    g := g'
-  IO.println s!"{lines.size}"
-  for line in lines do IO.println line
+  let mut g ← printCalls { tree, seed } count
+  let lists := 6
+  IO.println s!"{lists}"
+  for _ in [0:lists] do g ← printRebuild g
 
 /-- One smallest block, one root of several depths, several roots with gaps and
 without, and roots at the end of the 64-bit range. -/

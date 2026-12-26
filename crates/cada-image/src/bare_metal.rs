@@ -13,7 +13,7 @@ use core::panic::PanicInfo;
 
 use cada_heap::{Class, Config, Span};
 use cada_pool::Handle;
-use cada_tree::{Extent, Step};
+use cada_tree::{Extent, Leaf, Step};
 
 use crate::vectors::Failure;
 use crate::{heap, pool, tree};
@@ -132,8 +132,8 @@ const POOL_BUDGETS: [u64; 21] = {
 /// The budgets of the block tree's rows. `plan_merge` and the rows for each block pass
 /// over a tree node by node. That loop costs the core more than Rust, and its calls are made
 /// when a domain is created or when nothing else is to do.
-const TREE_BUDGETS: [u64; 15] = {
-    let mut budgets = [BUDGET; 15];
+const TREE_BUDGETS: [u64; 16] = {
+    let mut budgets = [BUDGET; 16];
     budgets[8] = WALK_BUDGET;
     budgets[10] = WALK_BUDGET;
     budgets[12] = WALK_BUDGET;
@@ -339,9 +339,35 @@ fn keep(pool: &mut impl pool::replay::Subject, these: impl Fn(u64) -> bool) -> O
     Some(())
 }
 
+/// Measures how long a rebuild takes for each block of a tree of ten levels that is all in
+/// smallest blocks, one in 16 free. The time to start the tree is part of it.
+fn measure_rebuild<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<u64> {
+    const LISTED: usize = 1 << 10;
+    let mut leaves = [Leaf::free(ROOTS[0]); LISTED];
+    for (leaf, i) in leaves.iter_mut().zip(0..) {
+        let extent = Extent {
+            offset: i << SMALLEST,
+            order: SMALLEST,
+        };
+        *leaf = if i % 16 == 0 {
+            Leaf::free(extent)
+        } else {
+            Leaf::held(extent)
+        };
+    }
+    let root = Extent {
+        offset: 0,
+        order: SMALLEST + 10,
+    };
+    let start = retired();
+    let tree = M::rebuild(memory, SMALLEST, &[root], black_box(&leaves));
+    let cost = retired() - start;
+    tree.is_ok().then_some(cost * CALLS / LISTED as u64)
+}
+
 /// Measures each call on a tree with half of its first root taken in smallest
 /// blocks, so that the walks go to the bottom.
-fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<15>> {
+fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<16>> {
     use tree::replay::Subject;
     const NONE: Extent = Extent {
         offset: 0,
@@ -435,6 +461,8 @@ fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<15>>
     let mut most = 0;
     let most_divided = count(pairs, |_| most = tree.most_divided());
     good &= most >= divided;
+    drop(tree);
+    let rebuild = measure_rebuild::<M>(memory)?;
     if !good || !planned || !taken || blocks.contains(&NONE) {
         return None;
     }
@@ -455,6 +483,7 @@ fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<15>>
         ("splits, for each separate free block", splits_each),
         ("divided, for each divided block", divided_each),
         ("most_divided, for 4 roots", net(2 * most_divided)),
+        ("from_blocks, for each smallest block", rebuild),
     ])
 }
 

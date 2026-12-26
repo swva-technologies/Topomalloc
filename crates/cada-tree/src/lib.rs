@@ -45,6 +45,9 @@
 //! For a region the caller already owns, [`BlockTree::take`] makes all the steps, and
 //! [`BlockTree::place`] starts a tree with a list of blocks already taken.
 //!
+//! After a restart, when the kernel still holds the blocks but the tree's memory is gone,
+//! [`BlockTree::from_blocks`] makes the tree again from the list of the kernel's blocks.
+//!
 //! A block is given back by value, so giving it back twice does not compile:
 //!
 //! ```compile_fail,E0382
@@ -90,6 +93,8 @@ const BAD_ORDER: u64 = 2;
 const REFUSED: u64 = 1 << 63;
 /// The status of a start that needs more memory.
 const TOO_LITTLE: u64 = 6;
+/// The status of a list of blocks that leaves part of the roots out.
+const GAP: u64 = 7;
 
 /// The words before the table of roots.
 const HEADER: usize = 6;
@@ -196,6 +201,54 @@ pub enum PlaceError {
     /// There is no way to place all the blocks, or one is smaller than the smallest
     /// block.
     Demands,
+}
+
+/// A block that is not divided, as [`BlockTree::from_blocks`] reads it: which bytes it is,
+/// and whether it is held or free.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(transparent)]
+pub struct Leaf([u64; 2]);
+
+impl Leaf {
+    /// A block that somebody holds.
+    #[must_use]
+    pub const fn held(extent: Extent) -> Self {
+        Self([extent.offset, (extent.order as u64) << 1 | 1])
+    }
+
+    /// A free block.
+    #[must_use]
+    pub const fn free(extent: Extent) -> Self {
+        Self([extent.offset, (extent.order as u64) << 1])
+    }
+
+    /// Which bytes it is.
+    #[must_use]
+    pub const fn extent(&self) -> Extent {
+        let [offset, order] = self.0;
+        Extent {
+            offset,
+            order: (order >> 1) as u32,
+        }
+    }
+
+    /// Whether somebody holds it.
+    #[must_use]
+    pub const fn is_held(&self) -> bool {
+        self.0[1] & 1 == 1
+    }
+}
+
+/// Why [`BlockTree::from_blocks`] did not make a tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RebuildError {
+    /// The tree itself does not start.
+    Start(StartError),
+    /// A block is not aligned to its size, is smaller than the smallest block, is not
+    /// inside a root, or overlaps another block of the list.
+    Misfit,
+    /// The blocks leave part of a root out.
+    Gap,
 }
 
 /// A block tree. `T` names it, so that a block of one tree cannot be given to
@@ -460,6 +513,49 @@ impl<'a, T> BlockTree<'a, T> {
             if let &[_, offset] = demand {
                 give(i, Block::new(Extent { offset, order }));
             }
+        }
+        Ok(tree)
+    }
+
+    /// Makes a tree again from the list of its undivided blocks, held and free, in any
+    /// order. It passes each block that is held to `give` with its position in the list.
+    /// The roots and the smallest order are those of the tree that is made again.
+    ///
+    /// It accepts a list exactly when every block is aligned to its size, no smaller than
+    /// the smallest block and inside a root, no two overlap, and together they cover the
+    /// roots. The tree then has exactly these blocks, so the list of any tree gives that
+    /// tree back. If the list is refused, `give` was not called.
+    ///
+    /// It believes the list. Who holds a block is for the caller to know, and the caller
+    /// must not have another [`Block`] for one that is given here.
+    ///
+    /// The tree needs [`words`](Self::words) of memory and nothing for the list. For each
+    /// block this makes one step for each order between the block and the largest root.
+    pub fn from_blocks(
+        memory: &'a mut [u64],
+        min_order: u32,
+        roots: &[Extent],
+        leaves: &[Leaf],
+        mut give: impl FnMut(usize, Block<T>),
+    ) -> Result<Self, RebuildError> {
+        let tree = Self::start(memory, min_order, roots).map_err(RebuildError::Start)?;
+        // SAFETY: `start` left a well-formed block tree in `memory`, which is borrowed
+        // mutably for the call. A `Leaf` is two words, so `leaves` has the two words for
+        // each that `Leaves` asks for. It is borrowed for the call, which only reads it.
+        unsafe {
+            linked::cada_tree_rebuild(
+                leaves.len() as u64,
+                leaves.as_ptr().cast(),
+                tree.memory.as_mut_ptr(),
+            );
+        }
+        match tree.word(0) {
+            DONE => {}
+            GAP => return Err(RebuildError::Gap),
+            _ => return Err(RebuildError::Misfit),
+        }
+        for (i, leaf) in leaves.iter().enumerate().filter(|(_, leaf)| leaf.is_held()) {
+            give(i, Block::new(leaf.extent()));
         }
         Ok(tree)
     }
@@ -762,5 +858,132 @@ mod tests {
             place(&[0, 1, 2], 30).err(),
             Some(PlaceError::Start(StartError::Memory(31)))
         );
+    }
+
+    /// Rebuilds over one root of 32 bytes and one of 8, and says what was given back.
+    fn rebuilt(memory: &mut Vec<u64>, leaves: &[Leaf]) -> Result<Vec<Extent>, RebuildError> {
+        let roots = [extent(0, 5), extent(32, 3)];
+        memory.clear();
+        memory.resize(BlockTree::<()>::words(1, &roots).unwrap(), 0xdead_beef);
+        let mut given = Vec::new();
+        let result = BlockTree::<()>::from_blocks(memory, 1, &roots, leaves, |i, block| {
+            assert!(leaves[i].is_held());
+            assert_eq!(leaves[i].extent(), block.extent());
+            given.push(block.extent());
+        });
+        if let Err(why) = result {
+            assert!(given.is_empty(), "nothing is given after a refusal");
+            return Err(why);
+        }
+        Ok(given)
+    }
+
+    #[test]
+    fn a_tree_is_made_again_from_its_blocks_in_any_order() {
+        let mut memory = Vec::new();
+        let mut tree = started(&mut memory, 1, &[extent(0, 5), extent(32, 3)]);
+        let blocks = [4, 3, 1, 1, 2].map(|order| tree.take(order).unwrap());
+        let extents = blocks.each_ref().map(Block::extent);
+        assert_eq!(extents[1], extent(32, 3));
+        let [large, _, small, other, _] = blocks;
+        tree.release(small).unwrap();
+        tree.release(large).unwrap();
+        assert!(tree.divided() > 0);
+        let mut leaves = [
+            Leaf::free(extents[0]),
+            Leaf::held(extents[1]),
+            Leaf::free(extents[2]),
+            Leaf::held(other.extent()),
+            Leaf::held(extents[4]),
+            Leaf::free(extent(24, 3)),
+        ];
+        // The tree itself, without the words a call answers in.
+        let expected = memory[4..].to_vec();
+        for _ in 0..leaves.len() {
+            leaves.rotate_left(1);
+            for list in [leaves, {
+                let mut l = leaves;
+                l.reverse();
+                l
+            }] {
+                let mut again = Vec::new();
+                let given = rebuilt(&mut again, &list).unwrap();
+                assert_eq!(given.len(), 3);
+                assert_eq!(again[4..], expected);
+            }
+        }
+    }
+
+    #[test]
+    fn a_rebuilt_tree_goes_on_as_before() {
+        let mut memory = [0; 6 + 3 + 16];
+        let leaves = [Leaf::held(extent(8, 2)), Leaf::free(extent(12, 2))];
+        let mut held = None;
+        let mut tree =
+            BlockTree::<()>::from_blocks(&mut memory, 0, &[extent(8, 3)], &leaves, |_, block| {
+                held = Some(block);
+            })
+            .unwrap();
+        assert_eq!(tree.take(3).err(), Some(TakeError::Exhausted));
+        assert_eq!(tree.take(2).unwrap().extent(), extent(12, 2));
+        tree.release(held.unwrap()).unwrap();
+        assert_eq!(tree.take(2).unwrap().extent(), extent(8, 2));
+    }
+
+    #[test]
+    fn a_list_that_is_not_a_tree_is_refused() {
+        let good = [
+            Leaf::held(extent(0, 3)),
+            Leaf::free(extent(8, 3)),
+            Leaf::held(extent(16, 4)),
+            Leaf::free(extent(32, 2)),
+            Leaf::held(extent(36, 2)),
+        ];
+        let mut memory = Vec::new();
+        assert!(rebuilt(&mut memory, &good).is_ok());
+        assert_eq!(rebuilt(&mut memory, &[]), Err(RebuildError::Gap));
+        for i in 0..good.len() {
+            let mut lost = good.to_vec();
+            let leaf = lost.remove(i);
+            assert_eq!(rebuilt(&mut memory, &lost), Err(RebuildError::Gap), "{i}");
+            let Extent { offset, order } = leaf.extent();
+            for wrong in [
+                extent(offset, 0),          // below the smallest
+                extent(offset, order + 1),  // over its neighbour, or not aligned
+                extent(offset + 1, order),  // not aligned
+                extent(offset + 40, order), // outside the roots
+                extent(offset | 1 << 63, order),
+                extent(offset, 64),
+                extent(offset, u32::MAX),
+            ] {
+                let mut list = good;
+                list[i] = Leaf::held(wrong);
+                assert_eq!(
+                    rebuilt(&mut memory, &list),
+                    Err(RebuildError::Misfit),
+                    "{list:?}"
+                );
+            }
+            for double in [Leaf::held(leaf.extent()), Leaf::free(leaf.extent())] {
+                let mut list = good.to_vec();
+                list.push(double);
+                assert_eq!(rebuilt(&mut memory, &list), Err(RebuildError::Misfit));
+            }
+        }
+        let start = |words, min| {
+            BlockTree::<()>::from_blocks(
+                &mut std::vec![0; words],
+                min,
+                &[extent(8, 3)],
+                &[],
+                |_, _| (),
+            )
+            .err()
+        };
+        assert_eq!(
+            start(24, 0),
+            Some(RebuildError::Start(StartError::Memory(25)))
+        );
+        assert_eq!(start(99, 4), Some(RebuildError::Start(StartError::Config)));
     }
 }

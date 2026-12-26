@@ -3,7 +3,7 @@
 //! counts with. It uses the core's own layout and algorithm, is safe Rust and
 //! proves nothing. Nothing but this test program may use it.
 
-use cada_tree::{Extent, Step};
+use cada_tree::{Extent, Leaf, Step};
 
 /// A root: where it starts, its order above the smallest block's, and where its
 /// tree is.
@@ -80,6 +80,36 @@ impl<'a> Direct<'a> {
             }
         }
         orders.iter().all(|&o| o < 64).then_some(tree)
+    }
+
+    /// Starts a tree that has these leaves. A refusal says whether they all fit, and
+    /// so leave part of the roots out.
+    #[inline(never)]
+    pub(crate) fn rebuild(
+        memory: &'a mut [u64],
+        smallest: u32,
+        roots: &[Extent],
+        leaves: &[Leaf],
+    ) -> Result<Self, bool> {
+        let mut tree = Self::start(memory, smallest, roots);
+        let top = roots.iter().map(|r| r.order).max().unwrap_or(0);
+        for leaf in leaves {
+            let extent = leaf.extent();
+            for order in (extent.order.saturating_add(1)..=top).rev() {
+                let offset = extent.offset >> order << order;
+                tree.commit(Step::Split(Extent { offset, order }));
+            }
+            if !tree.commit(Step::Take(extent)) {
+                return Err(false);
+            }
+        }
+        if tree.plan(smallest).is_some() {
+            return Err(true);
+        }
+        for leaf in leaves.iter().filter(|leaf| !leaf.is_held()) {
+            tree.release(leaf.extent());
+        }
+        Ok(tree)
     }
 
     #[inline]
