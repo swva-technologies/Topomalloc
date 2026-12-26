@@ -88,6 +88,20 @@ def empty : BlockTree.State := ⟨12, [(⟨0, 20⟩, .free)]⟩
 #guard BlockTree.splits empty [⟨0, 20⟩, ⟨1, 12⟩] = .error .exhausted
 #guard BlockTree.splits empty [⟨0, 11⟩] = .error .badOrder
 
+-- With the lower half in free pages and the upper half in two free quarters, `plan` starts on
+-- the 127 merges of the lower half, and the cheapest half takes one.
+#guard
+  let pages := (List.range 128).map fun i => (⟨⟨i * 4096, 12⟩, false⟩ : BlockTree.Leaf)
+  match BlockTree.fromBlocks region (⟨⟨524288, 18⟩, false⟩ :: ⟨⟨786432, 18⟩, false⟩ :: pages) with
+  | .error _ => false
+  | .ok s =>
+    let d := BlockTree.driveAt (fun (n : Nat) _ => (n + 1, true)) ⟨524288, 19⟩
+      (region.stepBound 19) 0 s
+    BlockTree.plan s 19 = .ok (.merge ⟨0, 13⟩) && s.mergesAt ⟨0, 19⟩ = 127 &&
+      BlockTree.cheapest s 19 = .ok (⟨524288, 19⟩, 1) &&
+      d.trace = [.merge ⟨524288, 19⟩, .take ⟨524288, 19⟩] &&
+      BlockTree.stepAt d.state ⟨524288, 19⟩ = .error .notFree
+
 -- A tree comes back from its leaves in any order. A leaf that is lost, listed twice or too
 -- small is refused.
 #guard

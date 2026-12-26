@@ -51,6 +51,18 @@ const CALLS: &[Call] = &[
         c: "lean_object *(lean_object *)",
     },
     Call {
+        name: "cheapest",
+        module: "TreeCheapest",
+        rust: "(tree: *mut u64, order: u64) -> *mut u64",
+        c: "lean_object *(lean_object *, uint64_t)",
+    },
+    Call {
+        name: "plan_at",
+        module: "TreeStep",
+        rust: "(tree: *mut u64, offset: u64, order: u64) -> *mut u64",
+        c: "lean_object *(lean_object *, uint64_t, uint64_t)",
+    },
+    Call {
         name: "splits",
         module: "TreeSplits",
         rust: "(tree: *const u64, wanted: *const u64) -> u64",
@@ -91,6 +103,8 @@ fn main() {
             "TreeWalk",
             "TreeFits",
             "TreeMerge",
+            "TreeCheapest",
+            "TreeStep",
             "TreeSplits",
             "TreeRebuild",
         ],

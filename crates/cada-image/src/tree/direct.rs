@@ -189,8 +189,20 @@ impl<'a> Direct<'a> {
             });
         }
         let root = self.first_with(31 + level)?;
-        let (mut node, mut offset) = self.descend(root, 31 + level, level);
-        let mut level = level;
+        let (node, offset) = self.descend(root, 31 + level, level);
+        self.first_merge(root, node, offset, level)
+    }
+
+    /// The first merge inside a node of a wholly free region.
+    #[inline]
+    fn first_merge(
+        &self,
+        root: Root,
+        mut node: usize,
+        mut offset: u64,
+        mut level: u32,
+    ) -> Option<Step> {
+        let smallest = self.smallest();
         while level > 0 {
             let (lower, upper) = (
                 tag(self.memory[root.at + 2 * node]),
@@ -210,6 +222,94 @@ impl<'a> Direct<'a> {
             }
         }
         None
+    }
+
+    /// How many blocks are divided at a node of this level and below it, or `limit` if
+    /// there are more.
+    #[inline]
+    fn merges_in(&self, root: Root, node: usize, level: u32, limit: u64) -> u64 {
+        let inside = Root { level, ..root };
+        let mut merges = 0;
+        let mut at = Some((node, level));
+        while let Some((node, level)) = at {
+            if tag(self.memory[root.at + node]) == DIVIDED {
+                merges += 1;
+                if merges >= limit {
+                    return limit;
+                }
+                at = Some((2 * node, level - 1));
+                continue;
+            }
+            at = Self::after(inside, node, level);
+        }
+        merges
+    }
+
+    /// The block of this order that takes the fewest merges, and how many.
+    #[inline(never)]
+    pub(crate) fn cheapest(&mut self, order: u32) -> Option<(Extent, u64)> {
+        let step = self.plan(order)?;
+        if let Step::Take(Extent { offset, .. }) | Step::Split(Extent { offset, .. }) = step {
+            return Some((Extent { offset, order }, 0));
+        }
+        let wanted = order - self.smallest();
+        let mut best = None;
+        let mut least = u64::MAX;
+        for r in 0..self.memory[COUNT] as usize {
+            let root = self.root(r);
+            let mut at = (wanted <= root.level).then_some((1, root.level));
+            while let Some((node, level)) = at {
+                if self.memory[root.at + node] >> (31 + wanted) & 1 != 0 {
+                    if level > wanted {
+                        at = Some((2 * node, level - 1));
+                        continue;
+                    }
+                    let merges = self.merges_in(root, node, level, least);
+                    if merges < least {
+                        let across = (node - (1 << (root.level - level))) as u64;
+                        let offset = root.offset + (across << order);
+                        least = merges;
+                        best = Some((Extent { offset, order }, merges));
+                        if merges <= 1 {
+                            return best;
+                        }
+                    }
+                }
+                at = Self::after(root, node, level);
+            }
+        }
+        best
+    }
+
+    /// The next step towards taking exactly this block.
+    #[inline(never)]
+    pub(crate) fn plan_at(&mut self, block: Extent) -> Option<Step> {
+        let smallest = self.smallest();
+        let root = self.root_of(block.offset)?;
+        let wanted = block.order.checked_sub(smallest)?;
+        let distance = block.offset - root.offset;
+        if wanted > root.level || distance >> block.order << block.order != distance {
+            return None;
+        }
+        let (mut node, mut level) = (1, root.level);
+        while level > wanted && tag(self.memory[root.at + node]) == DIVIDED {
+            level -= 1;
+            node = 2 * node + (distance >> (level + smallest) & 1) as usize;
+        }
+        let word = self.memory[root.at + node];
+        if tag(word) == FREE {
+            return Some(if level == wanted {
+                Step::Take(block)
+            } else {
+                let order = level + smallest;
+                let offset = root.offset + (distance >> order << order);
+                Step::Split(Extent { offset, order })
+            });
+        }
+        if level > wanted || word >> (31 + level) & 1 == 0 {
+            return None;
+        }
+        self.first_merge(root, node, block.offset, level)
     }
 
     /// The first node after `node`, of this level, that is not below it, going up as

@@ -132,12 +132,15 @@ const POOL_BUDGETS: [u64; 21] = {
 /// The budgets of the block tree's rows. `plan_merge` and the rows for each block pass
 /// over a tree node by node. That loop costs the core more than Rust, and its calls are made
 /// when a domain is created or when nothing else is to do.
-const TREE_BUDGETS: [u64; 16] = {
-    let mut budgets = [BUDGET; 16];
+const TREE_BUDGETS: [u64; 21] = {
+    let mut budgets = [BUDGET; 21];
     budgets[8] = WALK_BUDGET;
     budgets[10] = WALK_BUDGET;
     budgets[12] = WALK_BUDGET;
     budgets[13] = WALK_BUDGET;
+    budgets[17] = WALK_BUDGET;
+    // Three divided blocks and the next region's top, so four turns of the loop.
+    budgets[18] = 4 * WALK_BUDGET;
     budgets
 };
 
@@ -365,9 +368,66 @@ fn measure_rebuild<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<u64> {
     tree.is_ok().then_some(cost * CALLS / LISTED as u64)
 }
 
+/// Measures the search for the cheapest block, and the steps towards a chosen one, on a tree
+/// of ten levels that is all in free smallest blocks.
+fn measure_cheapest<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<[u64; 4]> {
+    use tree::replay::Subject;
+    const LEVELS: u32 = 10;
+    let root = Extent {
+        offset: 0,
+        order: SMALLEST + LEVELS,
+    };
+    let mut leaves = [Leaf::free(root); 1 << LEVELS];
+    for (leaf, i) in leaves.iter_mut().zip(0..) {
+        *leaf = Leaf::free(Extent {
+            offset: i << SMALLEST,
+            order: SMALLEST,
+        });
+    }
+    let mut tree = M::rebuild(memory, SMALLEST, &[root], &leaves).ok()?;
+    let mut answers = [None; 2];
+    let start = retired();
+    answers[0] = tree.cheapest(root.order).ok();
+    let merges = retired() - start;
+    let start = retired();
+    answers[1] = tree.cheapest(SMALLEST + 2).ok();
+    let regions = retired() - start;
+    let first = Extent {
+        order: SMALLEST + 2,
+        ..root
+    };
+    let all = (1 << LEVELS) - 1;
+    if answers != [Some((root, all)), Some((first, 3))] {
+        return None;
+    }
+    let mut good = true;
+    let mut last = [Extent {
+        offset: (1 << (SMALLEST + LEVELS)) - (1 << (SMALLEST + 1)),
+        order: SMALLEST + 1,
+    }; CALLS as usize];
+    let empty = count(&mut last, |b| *b = black_box(*b));
+    let at_merge = count(&mut last, |b| {
+        good &= tree.plan_at(*b) == Ok(Step::Merge(*b));
+    });
+    good &= tree.commit(Step::Merge(last[0])).is_ok();
+    let at_split = count(&mut last, |b| {
+        let half = Extent {
+            order: SMALLEST,
+            ..*b
+        };
+        good &= tree.plan_at(half) == Ok(Step::Split(*b));
+    });
+    good.then_some([
+        merges * CALLS / all,
+        regions * CALLS / (1 << (LEVELS - 2)),
+        at_merge.saturating_sub(empty),
+        at_split.saturating_sub(empty),
+    ])
+}
+
 /// Measures each call on a tree with half of its first root taken in smallest
 /// blocks, so that the walks go to the bottom.
-fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<16>> {
+fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<21>> {
     use tree::replay::Subject;
     const NONE: Extent = Extent {
         offset: 0,
@@ -397,6 +457,10 @@ fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<16>>
     let mut planned = true;
     let plan = count(&mut blocks, |_| {
         planned &= matches!(tree.plan(SMALLEST), Ok(Step::Take(_)));
+    });
+    let cheapest = count(&mut blocks, |b| {
+        planned &= matches!(tree.cheapest(SMALLEST), Ok((_, 0)));
+        *b = black_box(*b);
     });
     let mut taken = true;
     let commit = count(&mut blocks, |b| {
@@ -462,6 +526,7 @@ fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<16>>
     let most_divided = count(pairs, |_| most = tree.most_divided());
     good &= most >= divided;
     drop(tree);
+    let [merges, regions, at_merge, at_split] = measure_cheapest::<M>(memory)?;
     let rebuild = measure_rebuild::<M>(memory)?;
     if !good || !planned || !taken || blocks.contains(&NONE) {
         return None;
@@ -484,6 +549,11 @@ fn measure_tree<M: tree::replay::Maker>(memory: &mut [u64]) -> Option<Costs<16>>
         ("divided, for each divided block", divided_each),
         ("most_divided, for 4 roots", net(2 * most_divided)),
         ("from_blocks, for each smallest block", rebuild),
+        ("cheapest, with a block of its order free", net(cheapest)),
+        ("cheapest, for each merge it counts", merges),
+        ("cheapest, for each region of 3 merges", regions),
+        ("plan_at, for a merge", at_merge),
+        ("plan_at, for a split", at_split),
     ])
 }
 

@@ -63,6 +63,10 @@ pub(crate) trait Subject {
     fn most_divided(&self) -> u64;
     /// A merge that can be made.
     fn plan_merge(&mut self) -> Option<Step>;
+    /// The block that takes the fewest merges, and how many.
+    fn cheapest(&mut self, order: u32) -> Result<(Extent, u64), u64>;
+    /// The next step towards this block.
+    fn plan_at(&mut self, block: Extent) -> Result<Step, u64>;
 }
 
 /// The name of the trees.
@@ -133,6 +137,14 @@ impl Subject for BlockTree<'_, Replayed> {
     fn plan_merge(&mut self) -> Option<Step> {
         BlockTree::plan_merge(self)
     }
+
+    fn cheapest(&mut self, order: u32) -> Result<(Extent, u64), u64> {
+        BlockTree::cheapest(self, order).map_err(status)
+    }
+
+    fn plan_at(&mut self, block: Extent) -> Result<Step, u64> {
+        BlockTree::plan_at(self, block).map_err(|_| NOT_FREE)
+    }
 }
 
 /// The tree in Rust and its smallest order, which it does not report itself.
@@ -202,6 +214,14 @@ impl Subject for Plain<'_> {
 
     fn plan_merge(&mut self) -> Option<Step> {
         self.0.plan_merge()
+    }
+
+    fn cheapest(&mut self, order: u32) -> Result<(Extent, u64), u64> {
+        self.0.cheapest(order).ok_or(self.refusal(order))
+    }
+
+    fn plan_at(&mut self, block: Extent) -> Result<Step, u64> {
+        self.0.plan_at(block).ok_or(NOT_FREE)
     }
 }
 
@@ -413,11 +433,7 @@ fn agrees<S: Subject>(tree: &mut S, vectors: &mut Vectors) -> Result<bool, Failu
     Ok(match vectors.next()? {
         0 => {
             let order = vectors.small()?;
-            let expected = answer(vectors, |v| {
-                let number = v.next()?;
-                step(number, extent(v)?).ok_or(v.malformed())
-            })?;
-            tree.plan(order) == expected
+            tree.plan(order) == answer(vectors, planned)?
         }
         1 => {
             let (number, extent) = (vectors.next()?, extent(vectors)?);
@@ -446,8 +462,22 @@ fn agrees<S: Subject>(tree: &mut S, vectors: &mut Vectors) -> Result<bool, Failu
         }
         6 => tree.divided() == vectors.next()?,
         7 => tree.most_divided() == vectors.next()?,
+        8 => {
+            let order = vectors.small()?;
+            tree.cheapest(order) == answer(vectors, |v| Ok((extent(v)?, v.next()?)))?
+        }
+        9 => {
+            let block = extent(vectors)?;
+            tree.plan_at(block) == answer(vectors, planned)?
+        }
         _ => return Err(vectors.malformed()),
     })
+}
+
+/// Reads a step that was planned.
+fn planned(vectors: &mut Vectors) -> Result<Step, Failure> {
+    let number = vectors.next()?;
+    step(number, extent(vectors)?).ok_or(vectors.malformed())
 }
 
 /// The step with this number, if it is not a release.
@@ -516,6 +546,29 @@ mod tests {
             Subject::plan_merge(&mut self.0).filter(|_| CALL != 6)
         }
 
+        fn cheapest(&mut self, order: u32) -> Result<(Extent, u64), u64> {
+            let (block, merges) = Subject::cheapest(&mut self.0, order)?;
+            // As if it had merged the first region there is.
+            match Subject::plan(&mut self.0, order)? {
+                Step::Merge(b) if CALL == 12 => Ok((
+                    Extent {
+                        offset: b.offset >> order << order,
+                        order,
+                    },
+                    merges,
+                )),
+                _ => Ok((block, merges + u64::from(CALL == 13 && merges > 1))),
+            }
+        }
+
+        fn plan_at(&mut self, block: Extent) -> Result<Step, u64> {
+            match Subject::plan_at(&mut self.0, block) {
+                Ok(Step::Merge(b)) if CALL == 14 => Ok(Step::Split(b)),
+                Err(NOT_FREE) if CALL == 15 => Ok(Step::Take(block)),
+                answer => answer,
+            }
+        }
+
         fn splits(&self, wanted: &[u64; 64]) -> Result<u64, u64> {
             Subject::splits(&self.0, wanted).map(|n| n + u64::from(CALL == 7 && n > 0))
         }
@@ -575,7 +628,7 @@ mod tests {
     fn a_wrong_answer_to_any_call_is_caught() {
         let mut memory = vec![0; WORDS];
         let memory = memory.as_mut_slice();
-        for result in [
+        for (call, result) in [
             replay::<WrongMaker<0>>(memory),
             replay::<WrongMaker<1>>(memory),
             replay::<WrongMaker<2>>(memory),
@@ -588,8 +641,18 @@ mod tests {
             replay::<WrongMaker<9>>(memory),
             replay::<WrongMaker<10>>(memory),
             replay::<WrongMaker<11>>(memory),
-        ] {
-            assert!(matches!(result, Err(Failure::Differs(_))), "{result:?}");
+            replay::<WrongMaker<12>>(memory),
+            replay::<WrongMaker<13>>(memory),
+            replay::<WrongMaker<14>>(memory),
+            replay::<WrongMaker<15>>(memory),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(
+                matches!(result, Err(Failure::Differs(_))),
+                "{call}: {result:?}"
+            );
         }
     }
 
