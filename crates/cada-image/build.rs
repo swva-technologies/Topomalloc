@@ -26,7 +26,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         &root,
         &[
             "build",
-            "Cada.Spec.Pool",
+            "Cada.Spec.PoolTicket",
             "Cada.Spec.BlockTree",
             "Cada.Spec.Heap",
         ],
