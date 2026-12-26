@@ -58,6 +58,7 @@ fn main() {
             "TreeEdit",
             "BlockTree",
             "TreePlan",
+            "TreeCarve",
             "TreeTake",
             "TreePlace",
         ],

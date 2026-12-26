@@ -498,14 +498,14 @@ impl<'a> Direct<'a> {
         let Some(root) = self.root_of(b.offset) else {
             return false;
         };
-        let Some(mut level) = b.order.checked_sub(smallest).filter(|&l| l <= root.level) else {
+        let Some(level) = b.order.checked_sub(smallest).filter(|&l| l <= root.level) else {
             return false;
         };
         let distance = b.offset - root.offset;
         if distance >> b.order << b.order != distance {
             return false;
         }
-        let mut node = (1 << (root.level - level)) + (distance >> b.order) as usize;
+        let node = (1 << (root.level - level)) + (distance >> b.order) as usize;
         let halves = (level > 0).then(|| {
             (
                 self.memory[root.at + 2 * node],
@@ -520,27 +520,60 @@ impl<'a> Direct<'a> {
             self.memory[root.at + 2 * node + 1] = upper;
         }
         self.memory[root.at + node] = word;
-        while level < root.level {
-            level += 1;
-            node /= 2;
-            let lower = self.memory[root.at + 2 * node];
-            let upper = self.memory[root.at + 2 * node + 1];
-            self.memory[root.at + node] = join(lower, upper, level);
-        }
+        self.refresh(root, node, level);
         true
     }
 
-    /// Takes a block of this order, making every step.
+    /// Takes a block of this order, making every step. All the splits are made at once.
     #[inline(never)]
     pub(crate) fn take(&mut self, order: u32) -> Option<Extent> {
         loop {
             let step = self.plan(order)?;
+            if let Step::Split(block) = step {
+                return self.carve(block, order);
+            }
             if !self.commit(step) {
                 return None;
             }
             if let Step::Take(extent) = step {
                 return Some(extent);
             }
+        }
+    }
+
+    /// Takes the first block of this order in a larger free one.
+    #[inline(never)]
+    fn carve(&mut self, block: Extent, order: u32) -> Option<Extent> {
+        let smallest = self.smallest();
+        let root = self.root_of(block.offset)?;
+        let (mut level, last) = (block.order - smallest, order - smallest);
+        let top =
+            (1 << (root.level - level)) + ((block.offset - root.offset) >> block.order) as usize;
+        let mut node = top;
+        while level > last {
+            let free = ((1_u64 << (level - last)) - 1) << last;
+            self.memory[root.at + node] = DIVIDED << 62 | free << 31 | free;
+            level -= 1;
+            node *= 2;
+            self.memory[root.at + node + 1] = free_word(level);
+        }
+        self.memory[root.at + node] = LIVE << 62;
+        self.refresh(root, top, block.order - smallest);
+        Some(Extent {
+            offset: block.offset,
+            order,
+        })
+    }
+
+    /// Joins the words above a node of this level again.
+    #[inline]
+    fn refresh(&mut self, root: Root, mut node: usize, mut level: u32) {
+        while level < root.level {
+            level += 1;
+            node /= 2;
+            let lower = self.memory[root.at + 2 * node];
+            let upper = self.memory[root.at + 2 * node + 1];
+            self.memory[root.at + node] = join(lower, upper, level);
         }
     }
 }

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Proved allocator cores for Odo
 
-**Status (2026-12-26, v0.15.2):** specifications written and every statement below
+**Status (2026-12-26, v0.15.3):** specifications written and every statement below
 proved. All three cores run: each is proved to match its specification and linked into
 Rust. Odo can pin them. Seventeen calls, a choice of generations and a name for each pool beyond
 the first brief are done too, for what Odo's plan needs. The Linux allocator that this repository used to hold was
@@ -289,7 +289,7 @@ replayed against the linked core on the host and on the emulated target.
 ### The block tree that runs
 
 The running tree is `Cada.Core.BlockTree`. Names below are in `Cada.Core.BlockTree` too;
-the proofs are in `lean/Cada/Refinement/BlockTree.lean`, and in `Division.lean`, `Rebuild.lean` and `Cheapest.lean` beside it.
+the proofs are in `lean/Cada/Refinement/BlockTree.lean`, and in `Carve.lean`, `Division.lean`, `Rebuild.lean` and `Cheapest.lean` beside it.
 
 | Fact | Theorem |
 |------|---------|
@@ -299,7 +299,7 @@ the proofs are in `lean/Cada/Refinement/BlockTree.lean`, and in `Division.lean`,
 | The block with the fewest merges, and the steps towards a chosen block, are the specification's, on every argument | `cheapest_eq`, `stepAt_eq` |
 | Any sequence of plans and commits matches too | `run_eq` |
 | Every step that the specification accepts is one that `commit` can be given | `commit_is_call` |
-| `take` does what the specification's does, and changes nothing when it refuses | `take_eq` |
+| `take` does what the specification's does, and changes nothing when it refuses. Its one pass leaves what every split and the take would, one after the other | `take_eq`, `carveAt_eq` |
 | Starting accepts exactly the valid configurations that are within the limits below and fit the memory | `start_eq` |
 | On a fresh tree, `place` succeeds exactly when the specification's does, with the same blocks and state | `place_eq`, `place_refuses_unfit` |
 | On a fresh tree, `cada_tree_rebuild` accepts the same lists as `fromBlocks`, leaves the same tree and refuses for the same reason; the leaves of any tree give it back | `rebuild_eq`, `rebuild_restores` |
@@ -347,7 +347,7 @@ list is true: who holds a block is for the caller to know, from the kernel.
 
 **Bookkeeping.** `8 * (6 + 3 * roots + sum of 2^(levels + 1))` bytes, where a root's
 `levels` is its order less the smallest block's. `place` needs 16 more bytes for each
-block it places. `from_blocks` needs no more. The compiled core is 5,400 bytes of
+block it places. `from_blocks` needs no more. The compiled core is 5,756 bytes of
 code and no data.
 
 | Roots | Smallest block | Bytes |
@@ -359,8 +359,9 @@ code and no data.
 
 **Work per call.** `plan` reads each root at most twice and then walks down at most 30
 levels. `commit` reads each root at most once and then walks up at most 30 levels.
-`take` repeats both once for each step it needs (condition 9 below). `place` passes over
-the demands 65 times and takes once for each. `from_blocks` passes over the list twice. For
+`take` plans once, and then makes all the splits it needs in one walk down and one up, as
+`commit` makes one. Only when it needs merges does it repeat both, once for each (condition 9
+below). `place` passes over the demands 65 times and takes once for each. `from_blocks` passes over the list twice. For
 each block it makes one `commit` for every order between the block and the largest root, most
 of them refused, one more to take it, and one more to give it back if it is free. `start` works once
 over the words. `fits` walks over the trees once for each order that is wanted, and
@@ -377,18 +378,20 @@ merge. `plan_at` reads each root at most once and then walks down at most 30 lev
 **Instructions per call.** Measured as for the pool, on four roots of 1 GiB with 64 KiB
 blocks, so 14 levels. Half of the first root is taken in smallest blocks, and the other
 roots whole. The first `take` row finds a block of its order free. The last one starts
-from an undivided half and includes the splits.
+from an undivided half and includes the splits. It costs no more, because the splits write few
+words and the walks up and down are the same.
 
 | Call | Compiled from Lean | Written in Rust |
 |------|-------------------:|----------------:|
 | `plan` | 267.0 | 342.0 |
 | `plan`, for a merge | 217.0 | 391.0 |
-| `commit` of a take | 332.0 | 455.0 |
-| `commit` of a split | 333.0 | 463.0 |
+| `commit` of a take | 332.0 | 457.0 |
+| `commit` of a split | 333.0 | 464.0 |
 | `commit` of a merge | 340.0 | 462.0 |
-| `release` | 343.0 | 465.0 |
-| `take`, with a block of its order free | 621.0 | 837.0 |
-| `take`, with the splits it needs | 1,176.3 | 1,594.8 |
+| `release` | 343.0 | 467.0 |
+| `take`, with a block of its order free | 618.0 | 840.0 |
+| `take`, with the splits it needs | 614.4 | 799.9 |
+| `take`, for each merge it needs | 579.5 | 839.6 |
 | `plan_merge` | 323.0 | 324.0 |
 | `fits`, for 3 orders | 959.0 | 1,277.0 |
 | `fits`, for each separate free block | 99.1 | 70.2 |
@@ -396,10 +399,10 @@ from an undivided half and includes the splits.
 | `splits`, for each separate free block | 81.1 | 58.2 |
 | `divided`, for each divided block | 41.0 | 26.0 |
 | `most_divided`, for 4 roots | 33.0 | 68.0 |
-| `from_blocks`, for each smallest block | 1,089.7 | 1,865.3 |
+| `from_blocks`, for each smallest block | 1,089.7 | 1,877.4 |
 | `cheapest`, with a block of its order free | 293.0 | 381.0 |
-| `cheapest`, for each merge it counts | 44.3 | 28.3 |
-| `cheapest`, for each region of 3 merges | 142.3 | 92.4 |
+| `cheapest`, for each merge it counts | 44.2 | 28.3 |
+| `cheapest`, for each region of 3 merges | 142.2 | 92.3 |
 | `plan_at`, for a merge | 99.0 | 240.0 |
 | `plan_at`, for a split | 91.0 | 225.0 |
 
@@ -482,7 +485,7 @@ in the object's `m_cs_sz` field, and gives it back with `mi_free(pointer)`, whic
 
 **Bookkeeping.** With `e` words of tree and pages of `2^p` bytes, the heap needs
 `8 * (e + 2561 + (e / 2) * (5 + 2^(p - 9)))` bytes, the tree's included. The compiled core
-is 4,848 bytes of code and no data, with the parts of the block tree that it calls.
+is 5,204 bytes of code and no data, with the parts of the block tree that it calls.
 
 | Region | Page | Bytes |
 |--------|------|------:|
@@ -510,10 +513,10 @@ make and end no slab. Objects of 2,048 bytes come two to a slab.
 | `free` of 64 bytes, its slab kept | 186.2 | 182.8 |
 | `usable_size` of 64 bytes | 164.0 | 139.0 |
 | `free`, refused | 145.0 | 123.0 |
-| `alloc` of 2,048 bytes, half need a slab | 716.1 | 860.7 |
-| `free` of 2,048 bytes, half end a slab | 336.5 | 406.5 |
-| `alloc` of 8,192 bytes | 1,071.3 | 1,354.1 |
-| `free` of 8,192 bytes | 419.0 | 504.0 |
+| `alloc` of 2,048 bytes, half need a slab | 477.2 | 532.4 |
+| `free` of 2,048 bytes, half end a slab | 336.5 | 407.5 |
+| `alloc` of 8,192 bytes | 628.5 | 734.5 |
+| `free` of 8,192 bytes | 419.0 | 505.0 |
 
 The core costs more where little work is done: each call finds again where the tree's words
 end, which the Rust version keeps in a field, and answers in memory. CI allows the heap 48
@@ -608,6 +611,7 @@ they hold, which the brief did not spell out.
 | 17 | Pool: check a pool's name in the core, say how each call changes the counts, and make every size a constant function. Block tree: lemmas that Odo had proved for itself | done | tickets, request tables |
 | 18 | Block tree: make a tree again from its list of blocks | done | Y9, for MM6.5 |
 | 19 | Block tree: find the region that takes the fewest merges, and lead to a chosen block | done | kernel calls for a large grant |
+| 20 | Block tree: make all the splits of a `take` in one pass | done | |
 
 `plan_at` also hands out a block at an address the caller picks. A range that must go to one
 owner, such as a window that a device can reach, can still be a root or a tree of its own.
