@@ -25,6 +25,9 @@ theorem plain_count {p : Cada.Pool.State} (h : Plain p) :
   have h2 : p.retiredCount = 0 := by
     refine List.countP_eq_zero.mpr fun x hx => ?_
     rcases h x hx with rfl | rfl <;> simp [Cada.Pool.Slot.isRetired]
+  have h3 : p.closedCount = 0 := by
+    refine List.countP_eq_zero.mpr fun x hx => ?_
+    rcases h x hx with rfl | rfl <;> simp [Cada.Pool.Slot.isClosed]
   unfold Cada.Pool.State.capacity at h1; omega
 
 theorem live_take {p : Cada.Pool.State} {i : Nat} (hi : p.slots[i]? = some (.free 0)) :

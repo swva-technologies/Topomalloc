@@ -634,6 +634,7 @@ theorem alloc_within_budget {s : State} (hs : s.Invariant) {size align c : Nat}
           have h4 := h2 sl (List.mem_cons_self ..) hcl
           have h5 := Pool.counts_conserved sl.pool
           have h6 := Pool.plain_never_retires hok.2.2.1 hok.2.2.2.1
+          have h8 := Pool.plain_never_closes hok.2.2.1 hok.2.2.2.1
           have h7 := hok.2.2.2.2
           rw [hcl] at h7
           simp only [List.filter_cons, hcl, decide_true, ite_true, List.map_cons, List.sum_cons,

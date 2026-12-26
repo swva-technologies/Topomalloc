@@ -290,7 +290,7 @@ theorem startMem_spec {c b f l : UInt64} (s : Storage c b f l) :
         simp [h, e]
       · simp [h]; omega
   · unfold batchAt; rw [ec, eb, es]; omega
-  · intro i hi; rw [ec] at hi; rw [rs i hi, ef, eg]; omega
+  · intro i hi; unfold WordOk; rw [ec] at hi; rw [rs i hi, ef, eg]; omega
 
 /-- Starts a pool with every slot free, whatever the memory held. The memory
 must be at least `poolWords c b` words, and that must not be 0. The first holder of each

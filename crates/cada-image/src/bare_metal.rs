@@ -89,7 +89,7 @@ extern "C" fn run() -> ! {
     // SAFETY: `run` is entered once and makes the only reference to the arena.
     let memory = unsafe { &mut *ARENA.0.get() };
     let mut out = Console;
-    let pool = report("pool", [BUDGET; 10], &mut out, || {
+    let pool = report("pool", [BUDGET; 13], &mut out, || {
         let calls = pool::replay::replay::<pool::replay::Linked>(memory)?;
         pool::replay::replay::<pool::replay::Written>(memory)?;
         let costs = [
@@ -172,7 +172,7 @@ fn report<const N: usize>(
 
 /// Measures each call on a pool with its low half taken, so that a take passes
 /// through every level of the index.
-fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<10>> {
+fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<13>> {
     use pool::replay::Subject;
     let mut pool = M::start(memory, CAPACITY, BATCH, (0, (1 << 48) - 1))?;
     for _ in 0..CAPACITY / 2 {
@@ -223,6 +223,7 @@ fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<10>>
     let back = pool.release_many(&batch);
     let back_many = (retired() - start) * CALLS;
     good &= back == BATCH as usize;
+    let [close, reuse, next] = measure_two_steps(&mut pool, &mut handles)?;
     if !good || !none || given != CALLS / 10 * u64::from(BATCH) + CALLS / 100 * 16 {
         return None;
     }
@@ -237,7 +238,27 @@ fn measure_pool<M: pool::replay::Maker>(memory: &mut [u64]) -> Option<Costs<10>>
         ("take_run, for 16 slots", run),
         ("take_run, refused, for each group of 64", group),
         ("release_all, for each slot of the pool", all),
+        ("close", close.saturating_sub(empty)),
+        ("reuse, after close", reuse.saturating_sub(empty)),
+        ("next_used, for each slot that is passed", next),
     ])
+}
+
+/// Closes slots of a pool, lets them be used again, and looks for one in a pool that then has
+/// 4,096 free slots. `handles` name all that are held. A function of its own, so that
+/// the code around the other measurements stays as it is.
+#[inline(never)]
+fn measure_two_steps(
+    pool: &mut impl pool::replay::Subject,
+    handles: &mut [u64; CALLS as usize],
+) -> Option<[u64; 3]> {
+    let mut good = true;
+    let close = count(handles, |h| good &= pool.close(*h).is_some());
+    let reuse = count(handles, |h| good &= pool.reuse(*h).is_some());
+    let start = retired();
+    good &= pool.next_used(0).is_none();
+    let next = (retired() - start) * CALLS / 4096;
+    good.then_some([close, reuse, next])
 }
 
 /// Measures each call on a tree with half of its first root taken in smallest

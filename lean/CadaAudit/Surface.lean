@@ -352,8 +352,14 @@ example (n : Nat) (r : Refusal) : takeRun s n = .error r ↔
     (¬ (0 < n ∧ n ≤ 64) ∧ r = .badRun) ∨
       ((0 < n ∧ n ≤ 64) ∧ (∀ i, ¬ s.FreeRun n i) ∧ r = .exhausted) := takeRun_refuses_iff s n r
 
--- Free, live and retired slots add up to the capacity.
-example : s.freeCount + s.liveCount + s.retiredCount = s.capacity := counts_conserved s
+-- Free, live, closed and retired slots add up to the capacity. In a pool on which `close`
+-- was never called no slot is closed, so the other three do.
+example : s.freeCount + s.liveCount + s.closedCount + s.retiredCount = s.capacity :=
+  counts_conserved s
+example {kind : Kind} {n f : Nat} (h : start kind n f = .ok s) (reqs : List Request)
+    (hn : ∀ x, .close x ∉ reqs) :
+    (run s reqs).freeCount + (run s reqs).liveCount + (run s reqs).retiredCount = n :=
+  counts_without_close h reqs hn
 
 -- `take` refuses exactly when no slot is free.
 example (r : Refusal) : take s = .error r ↔ s.freeCount = 0 ∧ r = .exhausted := take_refuses_iff s r
@@ -382,13 +388,52 @@ example (hs : List Handle) : (releaseEach s hs).2 = run s (hs.map .releaseHandle
 -- every handle issued before, for ever, which is how a pool starts again safely.
 example : (releaseAll s).kind = s.kind ∧ (releaseAll s).capacity = s.capacity ∧
     (releaseAll s).liveCount = 0 ∧
-    (releaseAll s).freeCount + (releaseAll s).retiredCount = s.capacity ∧
+    (releaseAll s).freeCount + (releaseAll s).closedCount + (releaseAll s).retiredCount =
+      s.capacity ∧
     ∀ i, ¬ s.Live i → (releaseAll s).slots[i]? = s.slots[i]? := releaseAll_spec s
 example {s₁ : State} {h : Handle} {l : Nat} (hk : s.kind = .tagged l) (e : take s = .ok (h, s₁))
     (before after : List Request) :
     resolve (run (releaseAll (run s₁ before)) after) h = .error .stale ∧
       releaseHandle (run (releaseAll (run s₁ before)) after) h = .error .stale :=
   releaseAll_refuses hk e before after
+
+-- A slot can be given back in two steps. `close` is accepted exactly for a held slot's
+-- handle, and `reuse` exactly for the handle that a slot was closed under. Each changes that
+-- slot only, and the two together do what giving it back in one step does.
+example (h : Handle) : (∃ s', close s h = .ok s') ↔ (∃ l, s.kind = .tagged l) ∧ s.Holds h :=
+  close_accepts_iff s h
+example (h : Handle) : (∃ s', reuse s h = .ok s') ↔ (∃ l, s.kind = .tagged l) ∧ s.Closed h :=
+  reuse_accepts_iff s h
+example {h : Handle} (e : close s h = .ok s') :
+    s.Holds h ∧ s'.Closed h ∧ ∀ j, j ≠ h.index → s'.slots[j]? = s.slots[j]? := close_exact e
+example {h : Handle} (e : reuse s h = .ok s') :
+    s'.slots[h.index]? = some (s.kind.next h.generation) ∧
+      ∀ j, j ≠ h.index → s'.slots[j]? = s.slots[j]? := reuse_exact e
+example {s₁ s₂ : State} {h : Handle} (e : close s h = .ok s₁) (e' : reuse s₁ h = .ok s₂) :
+    releaseHandle s h = .ok s₂ := close_reuse e e'
+
+-- A closed slot stays closed and is never handed out, whatever other calls are made, until
+-- `reuse` is given its handle. That handle is refused for ever, and `reuse` takes it once.
+example {h : Handle} (reqs : List Request) (hc : s.Closed h) (hn : .reuse h ∉ reqs) :
+    (run s reqs).Closed h := closed_stays reqs s hc hn
+example {h h' : Handle} (hc : s.Closed h) (reqs : List Request) (hn : .reuse h ∉ reqs)
+    (e : take (run s reqs) = .ok (h', s')) : h'.index ≠ h.index := closed_not_taken hc reqs hn e
+example {h : Handle} {l : Nat} (hk : s.kind = .tagged l) (hc : s.Closed h) (reqs : List Request) :
+    resolve (run s reqs) h = .error .stale ∧ releaseHandle (run s reqs) h = .error .stale ∧
+      close (run s reqs) h = .error .stale := closed_refuses hk hc reqs
+example {h : Handle} {l : Nat} (hk : s.kind = .tagged l)
+    (e : reuse s h = .ok s' ∨ releaseHandle s h = .ok s') (reqs : List Request) :
+    reuse (run s' reqs) h = .error .stale := reuse_refused hk e reqs
+
+-- `nextUsed` finds the first slot from `i` on that is held or closed, with its handle.
+example (i : Nat) : s.Used i ↔ (∃ g, s.slots[i]? = some (.live g)) ∨
+    ∃ g, s.slots[i]? = some (.closed g) := Iff.rfl
+example (i : Nat) :
+    match nextUsed s i with
+    | .held h => i ≤ h.index ∧ s.Holds h ∧ ∀ j, i ≤ j → j < h.index → ¬ s.Used j
+    | .closed h => i ≤ h.index ∧ s.Closed h ∧ ∀ j, i ≤ j → j < h.index → ¬ s.Used j
+    | .none => ∀ j, i ≤ j → ¬ s.Used j
+    | _ => False := nextUsed_spec s i
 
 -- A pool starts with a range of generations, `f` to `l`. Whatever calls are made, a slot is
 -- held only under one of these, and a handle with any other is refused.
@@ -461,6 +506,12 @@ example (h : UInt64) : Pool.exec p.state (.releaseHandle (.decode h.toNat)) =
     ((releaseHandle p h).state, (releaseHandle p h).releaseHandleReply) := releaseHandle_eq p h
 example (n : UInt64) : Pool.exec p.state (.releaseMany (p.written (min n.toNat p.limit))) =
     ((releaseMany p n).state, (releaseMany p n).releaseManyReply) := releaseMany_eq p n
+example (h : UInt64) : Pool.exec p.state (.close (.decode h.toNat)) =
+    ((close p h).state, (close p h).closeReply) := close_eq p h
+example (h : UInt64) : Pool.exec p.state (.reuse (.decode h.toNat)) =
+    ((reuse p h).state, (reuse p h).reuseReply) := reuse_eq p h
+example (i : UInt64) : Pool.exec p.state (.nextUsed i.toNat) =
+    ((nextUsed p i).state, (nextUsed p i).nextUsedReply) := nextUsed_eq p i
 example : Pool.exec p.state .releaseAll = ((releaseAll p).state, (releaseAll p).releaseAllReply) :=
   releaseAll_eq p
 
@@ -479,6 +530,14 @@ example (cs : List Call) :
 example (h : UInt64) (hh : p.state.Holds (.decode h.toNat)) (cs : List Call) :
     (resolve (cs.foldl Call.run (releaseHandle p h)) h).resolveReply = .refused .stale :=
   released_handle_stale p h hh cs
+
+-- So is a handle that was closed, and its slot is not taken before `reuse` gets that handle.
+example (h : UInt64) (hh : p.state.Holds (.decode h.toNat)) (cs : List Call) :
+    let q := cs.foldl Call.run (close p h)
+    (resolve q h).resolveReply = .refused .stale ∧
+      (.reuse (.decode h.toNat) ∉ cs.map (Call.request p.limit) →
+        ∀ x, Pool.take q.state = .ok x → x.1.index ≠ h.toNat % 65536) :=
+  closed_handle_stale p h hh cs
 
 -- And giving everything back ends each handle issued before it.
 example {h : UInt64} {s : Pool.State} (e : Pool.take p.state = .ok (.decode h.toNat, s))

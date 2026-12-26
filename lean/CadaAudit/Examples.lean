@@ -108,6 +108,19 @@ def empty : BlockTree.State := ⟨12, [(⟨0, 20⟩, .free)]⟩
 #guard Pool.release ⟨.tagged 9, [.live 9]⟩ 0 = .ok ⟨.tagged 9, [.retired]⟩
 #guard Pool.release ⟨.tagged 9, [.live 8]⟩ 0 = .ok ⟨.tagged 9, [.free 9]⟩
 
+-- A closed slot is not taken again before `reuse`, which gives it its next generation.
+#guard
+  let s : Pool.State := ⟨.tagged 9, [.live 3, .free 3]⟩
+  match Pool.close s ⟨0, 3⟩ with
+  | .error _ => false
+  | .ok s =>
+    s.slots = [.closed 3, .free 3] && Pool.resolve s ⟨0, 3⟩ = .error .stale &&
+      (Pool.take s).toOption.map (·.1) = some ⟨1, 3⟩ && Pool.releaseAll s = s &&
+      Pool.nextUsed s 0 = .closed ⟨0, 3⟩ && Pool.nextUsed s 1 = .none &&
+      Pool.reuse s ⟨0, 4⟩ = .error .stale &&
+      Pool.reuse s ⟨0, 3⟩ = .ok ⟨.tagged 9, [.free 4, .free 3]⟩
+#guard Pool.reuse ⟨.tagged 9, [.closed 9]⟩ ⟨0, 9⟩ = .ok ⟨.tagged 9, [.retired]⟩
+
 -- A run passes over free slots that are too few, and over the edge of a group.
 #guard
   match Pool.start (.tagged 9) 128 with

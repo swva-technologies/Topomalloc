@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Replays the specification's vectors. `PoolVectors.lean` states their format.
 
-use cada_pool::{Exhausted, Generations, Handle, Pool, RunError, Slot};
+use cada_pool::{Exhausted, Generations, Handle, Pool, RunError, Slot, Used};
 
 use super::direct::Direct;
 use crate::vectors::{Failure, Vectors};
@@ -21,6 +21,8 @@ const MOST: usize = 100;
 /// The statuses of a run that is refused.
 const EXHAUSTED: u64 = 1;
 const BAD_RUN: u64 = 3;
+/// The status of a search that found a closed slot.
+const CLOSED: u64 = 4;
 
 /// What to replay against.
 pub(crate) trait Subject {
@@ -37,6 +39,13 @@ pub(crate) trait Subject {
     fn release(&mut self, handle: u64) -> Option<()>;
     /// Gives back the slots that several handles name, and counts them.
     fn release_many(&mut self, handles: &[Handle]) -> usize;
+    /// Ends a handle and keeps its slot out of use.
+    fn close(&mut self, handle: u64) -> Option<()>;
+    /// Lets the slot that was closed under this handle be handed out again.
+    fn reuse(&mut self, handle: u64) -> Option<()>;
+    /// The first slot from this one on that is held or closed: whether it is closed, and
+    /// its handle.
+    fn next_used(&mut self, from: u32) -> Option<(bool, u64)>;
     /// Gives back every slot.
     fn release_all(&mut self);
 }
@@ -84,6 +93,19 @@ impl Subject for Pool<'_, Replayed> {
         self.release_handles(handles)
     }
 
+    fn close(&mut self, handle: u64) -> Option<()> {
+        self.close_handle(Handle::from_raw(handle)).ok()
+    }
+
+    fn reuse(&mut self, handle: u64) -> Option<()> {
+        self.reuse_handle(Handle::from_raw(handle)).ok()
+    }
+
+    fn next_used(&mut self, from: u32) -> Option<(bool, u64)> {
+        Pool::next_used(self, from)
+            .map(|used| (matches!(used, Used::Closed(_)), used.handle().to_raw()))
+    }
+
     fn release_all(&mut self) {
         Pool::release_all(self);
     }
@@ -122,6 +144,18 @@ impl Subject for Direct<'_> {
 
     fn release_many(&mut self, handles: &[Handle]) -> usize {
         self.release_handles(handles)
+    }
+
+    fn close(&mut self, handle: u64) -> Option<()> {
+        Direct::close(self, handle)
+    }
+
+    fn reuse(&mut self, handle: u64) -> Option<()> {
+        Direct::reuse(self, handle)
+    }
+
+    fn next_used(&mut self, from: u32) -> Option<(bool, u64)> {
+        Direct::next_used(self, from as usize)
     }
 
     fn release_all(&mut self) {
@@ -265,6 +299,16 @@ fn agrees(pool: &mut impl Subject, vectors: &mut Vectors) -> Result<bool, Failur
             }
             Some(pool.release_many(handles) as u64) == expected
         }
+        7 => pool.close(argument).is_some() == done,
+        8 => pool.reuse(argument).is_some() == done,
+        9 => {
+            let from = u32::try_from(argument).map_err(|_| vectors.malformed())?;
+            let expected = match status {
+                0 | CLOSED => Some((status == CLOSED, vectors.next()?)),
+                _ => None,
+            };
+            pool.next_used(from) == expected
+        }
         _ => return Err(vectors.malformed()),
     })
 }
@@ -307,6 +351,24 @@ mod tests {
             count + usize::from(CALL == 7)
         }
 
+        fn close(&mut self, handle: u64) -> Option<()> {
+            if CALL == 8 {
+                Subject::release(&mut self.0, handle)
+            } else {
+                Subject::close(&mut self.0, handle)
+            }
+        }
+
+        fn reuse(&mut self, handle: u64) -> Option<()> {
+            let done = Subject::reuse(&mut self.0, handle);
+            done.or((CALL == 9).then_some(()))
+        }
+
+        fn next_used(&mut self, from: u32) -> Option<(bool, u64)> {
+            let used = Subject::next_used(&mut self.0, from);
+            used.map(|(closed, handle)| (closed && CALL != 10, handle))
+        }
+
         fn release_all(&mut self) {
             if CALL != 4 {
                 Subject::release_all(&mut self.0);
@@ -339,7 +401,7 @@ mod tests {
     fn a_wrong_answer_to_any_call_is_caught() {
         let mut memory = vec![0; WORDS];
         let memory = memory.as_mut_slice();
-        for result in [
+        for (i, result) in [
             replay::<WrongMaker<0>>(memory),
             replay::<WrongMaker<1>>(memory),
             replay::<WrongMaker<2>>(memory),
@@ -348,8 +410,14 @@ mod tests {
             replay::<WrongMaker<5>>(memory),
             replay::<WrongMaker<6>>(memory),
             replay::<WrongMaker<7>>(memory),
-        ] {
-            assert!(matches!(result, Err(Failure::Differs(_))), "{result:?}");
+            replay::<WrongMaker<8>>(memory),
+            replay::<WrongMaker<9>>(memory),
+            replay::<WrongMaker<10>>(memory),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(matches!(result, Err(Failure::Differs(_))), "{i} {result:?}");
         }
     }
 

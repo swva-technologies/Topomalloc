@@ -46,6 +46,25 @@
 //! assert_eq!(pool.resolve(slot.handle()), Ok(0));
 //! ```
 //!
+//! Something outside the program may still use a slot after its holder is done, such as a
+//! device that writes to the buffer of that slot. Then give the slot back in two steps.
+//! [`Pool::close`] ends its handle at once and keeps the slot out of use. [`Pool::reuse`]
+//! lets it be taken again, when nothing uses it any more:
+//!
+//! ```
+//! # use cada_pool::Pool;
+//! # let mut memory = [0; 100];
+//! # let mut pool = Pool::<()>::start(&mut memory, 64, 8).unwrap();
+//! let slot = pool.take().unwrap();
+//! let handle = slot.handle();
+//! let closed = pool.close(slot).unwrap();
+//! assert!(pool.resolve(handle).is_err());
+//! assert_eq!(pool.take().unwrap().index(), 1); // slot 0 waits
+//!
+//! pool.reuse(closed).unwrap(); // the device says that it is done
+//! assert_eq!(pool.take().unwrap().index(), 0);
+//! ```
+//!
 //! A slot is given back by value, so giving it back twice does not compile:
 //!
 //! ```compile_fail,E0382
@@ -85,6 +104,8 @@ mod linked {
 const DONE: u64 = 0;
 /// The status of a run of a length that cannot be.
 const BAD_RUN: u64 = 3;
+/// The status of a search that found a closed slot.
+const CLOSED: u64 = 4;
 
 /// The name of a slot as it may leave the process: 16 bits of index below 48
 /// bits of generation. Any number is a handle; only the pool can say whether it
@@ -152,7 +173,62 @@ impl<T> fmt::Debug for Slot<T> {
     }
 }
 
-/// Every slot is held or retired.
+/// A slot of the pool named `T` that was closed: its handle is refused, and it is not
+/// handed out before [`Pool::reuse`] is given this value.
+///
+/// If this is dropped, the slot stays out of use. [`Pool::next_used`] finds it again.
+#[must_use = "a closed slot is not handed out before `reuse`"]
+pub struct Closed<T> {
+    handle: Handle,
+    pool: PhantomData<fn() -> T>,
+}
+
+impl<T> Closed<T> {
+    /// Which slot, from 0.
+    #[must_use]
+    pub const fn index(&self) -> u16 {
+        self.handle.index()
+    }
+
+    /// The handle it was closed under, which [`Pool::reuse_handle`] takes.
+    #[must_use]
+    pub const fn handle(&self) -> Handle {
+        self.handle
+    }
+}
+
+impl<T> fmt::Debug for Closed<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Closed").field(&self.handle).finish()
+    }
+}
+
+/// A slot that is out, as [`Pool::next_used`] finds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Used {
+    /// Held under this handle.
+    Held(Handle),
+    /// Closed under this handle, and waiting for [`Pool::reuse_handle`].
+    Closed(Handle),
+}
+
+impl Used {
+    /// The handle, whichever it is.
+    #[must_use]
+    pub const fn handle(self) -> Handle {
+        match self {
+            Self::Held(handle) | Self::Closed(handle) => handle,
+        }
+    }
+
+    /// Which slot, from 0.
+    #[must_use]
+    pub const fn index(self) -> u16 {
+        self.handle().index()
+    }
+}
+
+/// Every slot is held, closed or retired.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Exhausted;
 
@@ -165,7 +241,8 @@ pub enum RunError {
     Exhausted,
 }
 
-/// The handle does not name a slot that is held now.
+/// The handle does not name a slot that is held now, or for [`Pool::reuse_handle`] one that
+/// is closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stale;
 
@@ -380,6 +457,91 @@ impl<'a, T> Pool<'a, T> {
         }
     }
 
+    /// Ends a slot's life and keeps the slot out of use until [`reuse`](Self::reuse). Its
+    /// handle is refused from now on, as after [`release`](Self::release). This is refused
+    /// only if the slot's life already ended through its handle.
+    #[inline]
+    pub fn close(&mut self, slot: Slot<T>) -> Result<Closed<T>, Stale> {
+        self.close_handle(slot.handle)?;
+        Ok(Closed {
+            handle: slot.handle,
+            pool: PhantomData,
+        })
+    }
+
+    /// Closes the slot a handle names, if it is held under that handle now. Give the same
+    /// handle to [`reuse_handle`](Self::reuse_handle) later.
+    #[inline]
+    pub fn close_handle(&mut self, handle: Handle) -> Result<(), Stale> {
+        // SAFETY: as in `take`.
+        unsafe { linked::cada_pool_close(self.memory.as_mut_ptr(), handle.0) };
+        if self.word(0) == DONE {
+            Ok(())
+        } else {
+            Err(Stale)
+        }
+    }
+
+    /// Lets a closed slot be taken again. This is refused only if that was already done
+    /// through its handle.
+    #[inline]
+    pub fn reuse(&mut self, closed: Closed<T>) -> Result<(), Stale> {
+        self.reuse_handle(closed.handle)
+    }
+
+    /// Lets the slot that was closed under this handle be taken again.
+    ///
+    /// The pool cannot know whether something outside still uses the slot. So decide that
+    /// in the program, and never pass on a handle here because a client sent it.
+    #[inline]
+    pub fn reuse_handle(&mut self, handle: Handle) -> Result<(), Stale> {
+        // SAFETY: as in `take`.
+        unsafe { linked::cada_pool_reuse(self.memory.as_mut_ptr(), handle.0) };
+        if self.word(0) == DONE {
+            Ok(())
+        } else {
+            Err(Stale)
+        }
+    }
+
+    /// Finds the first slot from index `from` on that is held or closed. `None` if there is
+    /// none.
+    ///
+    /// With this a program finds every slot that is out, also those that were dropped. To
+    /// give all of them back in two steps when a client goes away, close each held one:
+    ///
+    /// ```
+    /// # use cada_pool::{Pool, Used};
+    /// # let mut memory = [0; 100];
+    /// # let mut pool = Pool::<()>::start(&mut memory, 64, 8).unwrap();
+    /// for _ in 0..3 {
+    ///     let _ = pool.take().unwrap(); // dropped, so it stays taken
+    /// }
+    /// let mut from = 0;
+    /// let mut closed = 0;
+    /// while let Some(used) = pool.next_used(from) {
+    ///     if let Used::Held(handle) = used {
+    ///         pool.close_handle(handle).unwrap();
+    ///         closed += 1;
+    ///     }
+    ///     from = u32::from(used.index()) + 1;
+    /// }
+    /// assert_eq!(closed, 3);
+    /// assert_eq!(pool.take().unwrap().index(), 3);
+    /// ```
+    ///
+    /// This passes over the slots one by one, so it is not for a hot path.
+    pub fn next_used(&mut self, from: u32) -> Option<Used> {
+        // SAFETY: as in `take`.
+        unsafe { linked::cada_pool_next_used(self.memory.as_mut_ptr(), from.into()) };
+        let handle = Handle(self.word(1));
+        match self.word(0) {
+            DONE => Some(Used::Held(handle)),
+            CLOSED => Some(Used::Closed(handle)),
+            _ => None,
+        }
+    }
+
     /// Gives back slots and returns how many of them came back. Those whose life already
     /// ended through their handle are passed over, as [`release`](Self::release) refuses
     /// them.
@@ -446,6 +608,10 @@ impl<'a, T> Pool<'a, T> {
     /// Gives back every held slot, whoever holds it, and also those that were dropped
     /// without being given back. Every [`Slot`] and [`Handle`] from before is refused
     /// from now on, so this is how to start again when a client goes away.
+    ///
+    /// The slots can be taken again at once. If something outside may still use them, close
+    /// each instead, as [`next_used`](Self::next_used) shows. A slot that is closed already
+    /// stays closed.
     ///
     /// This passes over all the slots, so it is not for a hot path.
     ///
@@ -669,6 +835,94 @@ mod tests {
         let mut taken = 0;
         while pool.take_many(8, |_| taken += 1).is_ok() {}
         assert_eq!(taken, 130);
+    }
+
+    #[test]
+    fn a_closed_slot_is_not_handed_out_before_reuse() {
+        let mut memory = [0; 30];
+        let mut pool = Pool::<()>::start(&mut memory, 3, 3).unwrap();
+        let slot = pool.take().unwrap();
+        let handle = slot.handle();
+        let closed = pool.close(slot).unwrap();
+        assert_eq!((closed.index(), closed.handle()), (0, handle));
+        assert_eq!(pool.resolve(handle), Err(Stale));
+        assert_eq!(pool.release_handle(handle), Err(Stale));
+        assert_eq!(pool.release_handles(&[handle]), 0);
+        assert_eq!(pool.close_handle(handle), Err(Stale));
+        // Neither a batch nor emptying the pool brings it back.
+        assert_eq!(pool.take_many(3, |s| assert_ne!(s.index(), 0)), Ok(2));
+        pool.release_all();
+        assert_eq!(pool.take_run(3, |_| ()), Err(RunError::Exhausted));
+        assert_eq!(pool.take().map(|s| s.index()), Ok(1));
+        // Only the handle it was closed under does, and once.
+        for near in [handle.0 + 1, handle.0 + (1 << 16), handle.0 + 3, u64::MAX] {
+            assert_eq!(pool.reuse_handle(Handle(near)), Err(Stale));
+        }
+        pool.reuse(closed).unwrap();
+        assert_eq!(pool.reuse_handle(handle), Err(Stale));
+        let next = pool.take().unwrap();
+        assert_eq!(next.handle().to_raw(), 1 << 16);
+        assert_eq!(pool.reuse_handle(next.handle()), Err(Stale));
+        assert_eq!(pool.resolve(handle), Err(Stale));
+        assert_eq!(pool.resolve(next.handle()), Ok(0));
+    }
+
+    #[test]
+    fn a_closed_slot_retires_at_reuse_after_its_last_generation() {
+        let mut memory = [0; 30];
+        for last in [0, (1 << 48) - 1] {
+            let range = Generations::new(last, last).unwrap();
+            let mut pool = Pool::<()>::start_in(&mut memory, 1, 1, range).unwrap();
+            let slot = pool.take().unwrap();
+            let handle = slot.handle();
+            let closed = pool.close(slot).unwrap();
+            assert_eq!(pool.next_used(0), Some(Used::Closed(handle)));
+            pool.reuse(closed).unwrap();
+            assert_eq!(pool.next_used(0), None);
+            assert_eq!(pool.take().err(), Some(Exhausted));
+            assert_eq!(pool.reuse_handle(handle), Err(Stale));
+        }
+    }
+
+    #[test]
+    fn every_slot_that_is_out_is_found() {
+        let mut memory = [0; 400];
+        let mut pool = Pool::<()>::start(&mut memory, 130, 8).unwrap();
+        let find = |pool: &mut Pool<()>| {
+            let mut found = std::vec::Vec::new();
+            while let Some(used) =
+                pool.next_used(found.last().map_or(0, |u: &Used| u32::from(u.index()) + 1))
+            {
+                found.push(used);
+            }
+            found
+        };
+        assert_eq!(find(&mut pool), []);
+        let slots: std::vec::Vec<_> = (0..130).map(|_| pool.take().unwrap()).collect();
+        let mut out = std::vec::Vec::new();
+        for slot in slots {
+            let handle = slot.handle();
+            match slot.index() {
+                0 | 64 | 129 => {
+                    let _ = pool.close(slot).unwrap();
+                    out.push(Used::Closed(handle));
+                }
+                // Dropped without being given back.
+                1 | 63 | 100 => out.push(Used::Held(handle)),
+                _ => pool.release(slot).unwrap(),
+            }
+        }
+        assert_eq!(find(&mut pool), out);
+        for from in [130, u32::MAX] {
+            assert_eq!(pool.next_used(from), None);
+        }
+        for used in out {
+            match used {
+                Used::Held(handle) => pool.release_handle(handle).unwrap(),
+                Used::Closed(handle) => pool.reuse_handle(handle).unwrap(),
+            }
+        }
+        assert_eq!(find(&mut pool), []);
     }
 
     #[test]

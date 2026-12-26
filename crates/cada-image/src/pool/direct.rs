@@ -16,6 +16,9 @@ const LIMITS: usize = 3;
 /// The word of a retired slot.
 const RETIRED: u64 = 1 << 49;
 
+/// The word of a closed slot, below twice its generation.
+const CLOSED: u64 = 1 << 50;
+
 /// A pool in the caller's memory, like `cada_pool::Pool`.
 pub(crate) struct Direct<'a> {
     memory: &'a mut [u64],
@@ -255,6 +258,38 @@ impl<'a> Direct<'a> {
                 self.give_back(i);
             }
         }
+    }
+
+    /// Ends a handle and keeps its slot out of use.
+    #[inline(never)]
+    pub(crate) fn close(&mut self, handle: u64) -> Option<()> {
+        let i = self.resolve_inline(handle)?;
+        self.memory[SLOTS + i] = CLOSED + (handle >> 16) * 2;
+        Some(())
+    }
+
+    /// Lets the slot that was closed under this handle be handed out again.
+    #[inline(never)]
+    pub(crate) fn reuse(&mut self, handle: u64) -> Option<()> {
+        let i = (handle & 0xffff) as usize;
+        let generation = handle >> 16;
+        if i >= self.capacity || self.memory[SLOTS + i] != CLOSED + generation * 2 {
+            return None;
+        }
+        self.memory[SLOTS + i] = generation * 2 + 1;
+        self.give_back(i);
+        Some(())
+    }
+
+    /// The first slot from `from` on that is held or closed: whether it is closed, and its
+    /// handle.
+    #[inline(never)]
+    pub(crate) fn next_used(&self, from: usize) -> Option<(bool, u64)> {
+        (from..self.capacity).find_map(|i| {
+            let word = self.memory[SLOTS + i];
+            let closed = word >= CLOSED;
+            (closed || word & 1 != 0).then_some((closed, ((word >> 1) << 16) | i as u64))
+        })
     }
 
     /// Gives back slot `i`, which is held.

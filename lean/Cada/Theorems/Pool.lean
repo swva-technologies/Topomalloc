@@ -63,15 +63,15 @@ theorem start_spec {kind : Kind} {n f : Nat} {s : State} (h : start kind n f = .
     exact hn.2.1
   · cases h
 
-/-- Free, live and retired slots together are the capacity, in every state. -/
+/-- Free, live, closed and retired slots together are the capacity, in every state. -/
 theorem counts_conserved (s : State) :
-    s.freeCount + s.liveCount + s.retiredCount = s.capacity := by
-  unfold State.freeCount State.liveCount State.retiredCount State.capacity
+    s.freeCount + s.liveCount + s.closedCount + s.retiredCount = s.capacity := by
+  unfold State.freeCount State.liveCount State.closedCount State.retiredCount State.capacity
   induction s.slots with
   | nil => rfl
   | cons a l ih =>
     simp only [List.countP_cons, List.length_cons]
-    cases a <;> simp [Slot.isFree, Slot.isLive, Slot.isRetired] <;> omega
+    cases a <;> simp [Slot.isFree, Slot.isLive, Slot.isClosed, Slot.isRetired] <;> omega
 
 /-- What a successful `take` did: it picked the lowest free slot, which nobody
 held, and marked it held under the handle returned. -/
@@ -112,7 +112,7 @@ theorem take_refuses_iff (s : State) (r : Refusal) :
       unfold State.freeCount
       exact Nat.pos_iff_ne_zero.mp (List.countP_pos_iff.mpr ⟨_, List.getElem_mem hlt, h2⟩)
     have hg : s.slots[i]? = some s.slots[i] := List.getElem?_eq_getElem hlt
-    rcases hx : s.slots[i] with g | g | _
+    rcases hx : s.slots[i] with g | g | g | _
     · rw [hx] at hg; simp [hg, hpos]
     all_goals rw [hx] at h2; simp [Slot.isFree] at h2
 
@@ -162,6 +162,12 @@ def Slot.Later : Slot → Slot → Prop
   | .free g, .live g' => g ≤ g'
   | .live g, .live g' => g ≤ g'
   | .live g, .free g' => g < g'
+  | .free g, .closed g' => g ≤ g'
+  | .live g, .closed g' => g ≤ g'
+  | .closed g, .closed g' => g ≤ g'
+  | .closed g, .free g' => g < g'
+  | .closed g, .live g' => g < g'
+  | .closed _, .retired => True
   | .retired, .retired => True
   | .free _, .retired => True
   | .live _, .retired => True
@@ -330,6 +336,52 @@ theorem releaseAll_step (s : State) :
     obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hx
     exact ended_ok (hs.2.2.2 y hy)
 
+theorem ok_next {kind : Kind} {g : Nat} (h : g ≤ kind.last) : (kind.next g).Ok kind := by
+  unfold Kind.next
+  cases kind with
+  | plain => exact h
+  | tagged l =>
+    dsimp only
+    split
+    · rename_i hlt; exact hlt
+    · exact fun h => nomatch h
+
+/-- What a successful `close` did. -/
+theorem close_ok {s s' : State} {h : Handle} (e : close s h = .ok s') :
+    (∃ l, s.kind = .tagged l) ∧ s.Holds h ∧
+      s' = { s with slots := s.slots.set h.index (.closed h.generation) } := by
+  unfold close at e
+  split at e
+  · rename_i i hi
+    obtain ⟨h1, h2, rfl⟩ := (resolve_ok_iff s h i).mp hi
+    cases e; exact ⟨h1, h2, rfl⟩
+  · cases e
+
+/-- What a successful `reuse` did. -/
+theorem reuse_ok {s s' : State} {h : Handle} (e : reuse s h = .ok s') :
+    (∃ l, s.kind = .tagged l) ∧ s.Closed h ∧
+      s' = { s with slots := s.slots.set h.index (s.kind.next h.generation) } := by
+  unfold reuse at e
+  split at e
+  · cases e
+  · rename_i l hk
+    split at e
+    · rename_i hc; cases e; exact ⟨⟨l, hk⟩, hc, rfl⟩
+    · cases e
+
+theorem close_step {s s' : State} {h : Handle} (e : close s h = .ok s') :
+    s.Later s' ∧ (s.Invariant → s'.Invariant) := by
+  obtain ⟨⟨l, hk⟩, hh, rfl⟩ := close_ok e
+  refine ⟨later_set hh fun _ _ => Nat.le_refl _, fun hs => invariant_set hs ?_⟩
+  exact ⟨by rw [hk]; exact fun h => (nomatch h), hs.2.2.2 _ (List.mem_of_getElem? hh)⟩
+
+theorem reuse_step {s s' : State} {h : Handle} (e : reuse s h = .ok s') :
+    s.Later s' ∧ (s.Invariant → s'.Invariant) := by
+  obtain ⟨-, hc, rfl⟩ := reuse_ok e
+  refine ⟨later_set hc fun l hk => ?_, fun hs => invariant_set hs (ok_next ?_)⟩
+  · rw [hk]; unfold Kind.next; dsimp only; split <;> simp [Slot.Later]
+  · exact (hs.2.2.2 _ (List.mem_of_getElem? hc)).2
+
 /-- Any call moves the pool forward in time and keeps the invariant. -/
 theorem exec_step (s : State) (r : Request) :
     s.Later (exec s r).1 ∧ (s.Invariant → (exec s r).1.Invariant) := by
@@ -368,6 +420,15 @@ theorem exec_step (s : State) (r : Request) :
     · simpa [exec, e] using State.Later.refl s
     · simpa [exec, e] using release_step (releaseHandle_ok e).2.2
   | releaseMany hs => exact releaseEach_step hs s
+  | close h =>
+    rcases e : close s h with r | s'
+    · simpa [exec, e] using State.Later.refl s
+    · simpa [exec, e] using close_step e
+  | reuse h =>
+    rcases e : reuse s h with r | s'
+    · simpa [exec, e] using State.Later.refl s
+    · simpa [exec, e] using reuse_step e
+  | nextUsed i => exact ⟨State.Later.refl s, id⟩
   | releaseAll => exact releaseAll_step s
 
 theorem run_step (reqs : List Request) : ∀ s : State,
@@ -385,6 +446,7 @@ theorem exec_refused {s : State} {req : Request} {r : Refusal} (h : (exec s req)
     (exec s req).1 = s := by
   cases req with
   | releaseAll | releaseMany _ => cases h
+  | nextUsed _ => rfl
   | _ => simp only [exec] at h ⊢ <;> split <;> simp_all
 
 /-- Giving back several slots in one call is giving them back one call at a time. -/
@@ -610,7 +672,7 @@ theorem start_first {kind : Kind} {n f : Nat} {s : State} (h : start kind n f = 
 
 /-- The slot's generation, if it has one, is at least `f`. -/
 def Slot.From (f : Nat) : Slot → Prop
-  | .free g | .live g => f ≤ g
+  | .free g | .live g | .closed g => f ≤ g
   | .retired => True
 
 /-- No slot ever has a generation below the first. -/
@@ -671,12 +733,13 @@ theorem earlier_life_refused {l l' n n' f f' : Nat} {s s' s₁ : State} {x : Han
 
 /-! ## Giving everything back -/
 
-/-- After `releaseAll` no slot is held, every slot that was free or retired is as it
-was, and all that are not retired can be taken. -/
+/-- After `releaseAll` no slot is held, every slot that was free, closed or retired is as
+it was, and all that are not closed or retired can be taken. -/
 theorem releaseAll_spec (s : State) :
     (releaseAll s).kind = s.kind ∧ (releaseAll s).capacity = s.capacity ∧
       (releaseAll s).liveCount = 0 ∧
-      (releaseAll s).freeCount + (releaseAll s).retiredCount = s.capacity ∧
+      (releaseAll s).freeCount + (releaseAll s).closedCount + (releaseAll s).retiredCount =
+        s.capacity ∧
       ∀ i, ¬ s.Live i → (releaseAll s).slots[i]? = s.slots[i]? := by
   have h0 : (releaseAll s).liveCount = 0 := by
     unfold State.liveCount
@@ -704,6 +767,7 @@ theorem releaseAll_spec (s : State) :
 /-- The slot can never again be held under generation `g`. -/
 def Slot.Past (g : Nat) : Slot → Prop
   | .free g' | .live g' => g < g'
+  | .closed g' => g ≤ g'
   | .retired => True
 
 theorem Slot.Past.later {g : Nat} {x y : Slot} (h : x.Past g) (l : x.Later y) : y.Past g := by
@@ -733,6 +797,7 @@ theorem releaseAll_refuses {s s₁ : State} {h : Handle} {l : Nat} (hk : s.kind 
       · show h.generation < g + 1; omega
       · trivial
     | free g => exact lx
+    | closed g => exact lx
     | retired => trivial
   have hy' := hp.later ly
   have hr : resolve (run (releaseAll (run s₁ before)) after) h = .error .stale := by
@@ -744,7 +809,417 @@ theorem releaseAll_refuses {s s₁ : State} {h : Handle} {l : Nat} (hk : s.kind 
     exact Nat.lt_irrefl _ hy'
   exact ⟨hr, by unfold releaseHandle; rw [hr]⟩
 
+/-! ## Closed slots -/
+
+/-- `close` is accepted exactly when `resolve` is: for a current handle. -/
+theorem close_accepts_iff (s : State) (h : Handle) :
+    (∃ s', close s h = .ok s') ↔ (∃ l, s.kind = .tagged l) ∧ s.Holds h := by
+  constructor
+  · rintro ⟨s', e⟩; exact ⟨(close_ok e).1, (close_ok e).2.1⟩
+  · rintro ⟨h1, h2⟩
+    exact ⟨_, by unfold close; rw [(resolve_ok_iff s h h.index).mpr ⟨h1, h2, rfl⟩]⟩
+
+/-- `close` changes the one slot, which is closed under the handle then. -/
+theorem close_exact {s s' : State} {h : Handle} (e : close s h = .ok s') :
+    s.Holds h ∧ s'.Closed h ∧ ∀ j, j ≠ h.index → s'.slots[j]? = s.slots[j]? := by
+  obtain ⟨-, hh, rfl⟩ := close_ok e
+  refine ⟨hh, ?_, fun j hj => by simp [List.getElem?_set_ne (Ne.symm hj)]⟩
+  simp [State.Closed, (List.getElem?_eq_some_iff.mp hh).1]
+
+/-- `reuse` is accepted exactly for the handle that a slot was closed under. -/
+theorem reuse_accepts_iff (s : State) (h : Handle) :
+    (∃ s', reuse s h = .ok s') ↔ (∃ l, s.kind = .tagged l) ∧ s.Closed h := by
+  constructor
+  · rintro ⟨s', e⟩; exact ⟨(reuse_ok e).1, (reuse_ok e).2.1⟩
+  · rintro ⟨⟨l, hk⟩, h2⟩
+    unfold State.Closed at h2
+    exact ⟨_, by unfold reuse; rw [hk]; exact ite_eq_left h2⟩
+
+/-- `reuse` leaves the slot as giving it back in one step would, and changes no other. -/
+theorem reuse_exact {s s' : State} {h : Handle} (e : reuse s h = .ok s') :
+    s'.slots[h.index]? = some (s.kind.next h.generation) ∧
+      ∀ j, j ≠ h.index → s'.slots[j]? = s.slots[j]? := by
+  obtain ⟨-, hc, rfl⟩ := reuse_ok e
+  exact ⟨by simp [(List.getElem?_eq_some_iff.mp hc).1],
+    fun j hj => by simp [List.getElem?_set_ne (Ne.symm hj)]⟩
+
+/-- Closing a slot and letting it be used again is giving it back. -/
+theorem close_reuse {s s₁ s₂ : State} {h : Handle} (e : close s h = .ok s₁)
+    (e' : reuse s₁ h = .ok s₂) : releaseHandle s h = .ok s₂ := by
+  obtain ⟨h1, hh, rfl⟩ := close_ok e
+  obtain ⟨-, -, rfl⟩ := reuse_ok e'
+  unfold releaseHandle
+  rw [(resolve_ok_iff s h h.index).mpr ⟨h1, hh, rfl⟩]
+  unfold State.Holds at hh
+  simp [release, hh]
+
+theorem set_keeps {s : State} {i j g : Nat} {x y : Slot} (hx : s.slots[i]? = some x)
+    (hc : s.slots[j]? = some (.closed g)) (hn : x ≠ .closed g) :
+    (s.slots.set i y)[j]? = some (.closed g) := by
+  have : i ≠ j := by rintro rfl; rw [hx] at hc; exact hn (Option.some.inj hc)
+  rw [List.getElem?_set_ne this]; exact hc
+
+theorem releaseHandle_keeps {s s' : State} {h h' : Handle} (hc : s.Closed h)
+    (e : releaseHandle s h' = .ok s') : s'.Closed h := by
+  obtain ⟨g, hg, rfl⟩ := release_ok (releaseHandle_ok e).2.2
+  exact set_keeps hg hc (by simp)
+
+/-- One call leaves a closed slot closed, unless it is the `reuse` of that slot. -/
+theorem exec_keeps {s : State} {h : Handle} (hc : s.Closed h) {r : Request}
+    (hr : r ≠ .reuse h) : (exec s r).1.Closed h := by
+  cases r with
+  | take =>
+    rcases e : take s with r | ⟨h', s'⟩
+    · simpa [exec, e] using hc
+    · obtain ⟨h1, -, rfl⟩ := take_ok e
+      simp only [exec, e]; exact set_keeps h1 hc (by simp)
+  | takeMany n =>
+    have key : ∀ (n : Nat) (s : State), s.Closed h → (takeUpTo s n).2.Closed h := by
+      intro n
+      induction n with
+      | zero => intro s hc; exact hc
+      | succ n ih =>
+        intro s hc
+        unfold takeUpTo
+        split
+        · exact hc
+        · rename_i h' s' e
+          obtain ⟨h1, -, rfl⟩ := take_ok e
+          exact ih _ (set_keeps h1 hc (by simp))
+    simp only [exec, takeMany]
+    by_cases hn : 0 < n ∧ s.freeCount = 0
+    · rw [ite_eq_left hn]; exact hc
+    · rw [ite_eq_right hn]; exact key n s hc
+  | takeRun n =>
+    have key : ∀ (n : Nat) (s : State) (i : Nat), s.Closed h → (takeFrom s i n).2.Closed h := by
+      intro n
+      induction n with
+      | zero => intro s i hc; exact hc
+      | succ n ih =>
+        intro s i hc
+        unfold takeFrom
+        split
+        · exact hc
+        · rename_i h' s' e
+          obtain ⟨-, h1, rfl⟩ := takeAt_ok e
+          exact ih _ _ (set_keeps h1 hc (by simp))
+    rcases e : takeRun s n with r | ⟨hs, s'⟩
+    · simpa [exec, e] using hc
+    · obtain ⟨-, i, -, -, e'⟩ := takeRun_ok e
+      have := key n s i hc
+      rw [← e'] at this
+      simpa [exec, e] using this
+  | release i =>
+    rcases e : release s i with r | s'
+    · simpa [exec, e] using hc
+    · obtain ⟨g, hg, rfl⟩ := release_ok e
+      simp only [exec, e]; exact set_keeps hg hc (by simp)
+  | resolve h' => rcases e : resolve s h' with r | i <;> simpa [exec, e] using hc
+  | releaseHandle h' =>
+    rcases e : releaseHandle s h' with r | s'
+    · simpa [exec, e] using hc
+    · simpa [exec, e] using releaseHandle_keeps hc e
+  | releaseMany hs =>
+    show (releaseEach s hs).2.Closed h
+    clear hr
+    induction hs generalizing s with
+    | nil => exact hc
+    | cons h' hs ih =>
+      unfold releaseEach
+      split
+      · exact ih hc
+      · rename_i s' e; exact ih (releaseHandle_keeps hc e)
+  | close h' =>
+    rcases e : close s h' with r | s'
+    · simpa [exec, e] using hc
+    · obtain ⟨-, h1, rfl⟩ := close_ok e
+      simp only [exec, e]; exact set_keeps h1 hc (by simp)
+  | reuse h' =>
+    rcases e : reuse s h' with r | s'
+    · simpa [exec, e] using hc
+    · obtain ⟨-, h1, rfl⟩ := reuse_ok e
+      simp only [exec, e]
+      by_cases he : h'.index = h.index
+      · unfold State.Closed at h1 hc
+        rw [he, hc] at h1
+        have hg := Slot.closed.inj (Option.some.inj h1)
+        exact absurd (show Request.reuse h' = .reuse h by cases h; cases h'; simp_all) hr
+      · show (s.slots.set _ _)[_]? = _
+        rw [List.getElem?_set_ne he]; exact hc
+  | nextUsed i => exact hc
+  | releaseAll =>
+    show (releaseAll s).slots[h.index]? = _
+    rw [getElem?_releaseAll, show s.slots[h.index]? = _ from hc]; rfl
+
+/-- **A closed slot stays out of use.** Whatever calls are made, it stays closed until it is
+let go under the same handle. -/
+theorem closed_stays {h : Handle} : ∀ (reqs : List Request) (s : State), s.Closed h →
+    .reuse h ∉ reqs → (run s reqs).Closed h := by
+  intro reqs
+  induction reqs with
+  | nil => intro s hc _; exact hc
+  | cons r rest ih =>
+    intro s hc hn
+    exact ih _ (exec_keeps hc fun e => hn (e ▸ List.mem_cons_self ..))
+      fun hm => hn (List.mem_cons_of_mem _ hm)
+
+/-- So no call hands it out. -/
+theorem closed_not_taken {s s' : State} {h h' : Handle} (hc : s.Closed h) (reqs : List Request)
+    (hn : .reuse h ∉ reqs) (e : take (run s reqs) = .ok (h', s')) : h'.index ≠ h.index := by
+  intro he
+  have h1 := closed_stays reqs s hc hn
+  unfold State.Closed at h1
+  rw [← he, (take_ok e).1] at h1
+  cases h1
+
+/-- The handle that a slot was closed under is refused by every later state. -/
+theorem closed_refuses {s : State} {h : Handle} {l : Nat} (hk : s.kind = .tagged l)
+    (hc : s.Closed h) (reqs : List Request) :
+    resolve (run s reqs) h = .error .stale ∧ releaseHandle (run s reqs) h = .error .stale ∧
+      close (run s reqs) h = .error .stale := by
+  obtain ⟨h1, -, h3⟩ := (run_step reqs s).1
+  obtain ⟨x, hx, lx⟩ := h3 l hk h.index _ hc
+  have hr : resolve (run s reqs) h = .error .stale := by
+    unfold resolve
+    rw [h1, hk]
+    refine ite_eq_right fun he => ?_
+    rw [hx] at he
+    cases he
+    exact Nat.lt_irrefl _ lx
+  exact ⟨hr, by unfold releaseHandle; rw [hr], by unfold close; rw [hr]⟩
+
+/-- A slot is let go once: after that, and after a release in one step, every later state
+refuses to let it go under that handle again. -/
+theorem reuse_refused {s s' : State} {h : Handle} {l : Nat} (hk : s.kind = .tagged l)
+    (e : reuse s h = .ok s' ∨ releaseHandle s h = .ok s') (reqs : List Request) :
+    reuse (run s' reqs) h = .error .stale := by
+  have key : ∃ x, (x = .closed h.generation ∨ x = .live h.generation) ∧
+      s.slots[h.index]? = some x ∧
+      s' = { s with slots := s.slots.set h.index (s.kind.next h.generation) } := by
+    rcases e with e | e
+    · obtain ⟨-, hc, h2⟩ := reuse_ok e
+      exact ⟨_, .inl rfl, hc, h2⟩
+    · obtain ⟨-, hh, h2⟩ := releaseHandle_ok e
+      obtain ⟨g, hg, h3⟩ := release_ok h2
+      unfold State.Holds at hh
+      rw [hh] at hg
+      cases hg
+      exact ⟨_, .inr rfl, hh, h3⟩
+  obtain ⟨x, -, hx, rfl⟩ := key
+  have hlt := (List.getElem?_eq_some_iff.mp hx).1
+  obtain ⟨h1, -, h3⟩ := (run_step reqs
+    { s with slots := s.slots.set h.index (s.kind.next h.generation) }).1
+  obtain ⟨y, hy, ly⟩ := h3 l hk h.index _ (List.getElem?_set_self hlt)
+  unfold reuse
+  rw [h1.trans hk]
+  refine ite_eq_right fun he => ?_
+  rw [hy] at he
+  cases he
+  rw [hk] at ly
+  unfold Kind.next at ly
+  dsimp only at ly
+  split at ly <;> simp [Slot.Later] at ly
+  omega
+
+/-- No slot is closed. -/
+def State.NoneClosed (s : State) : Prop := ∀ x ∈ s.slots, x.isClosed = false
+
+theorem set_noneClosed {s : State} (hs : s.NoneClosed) (i : Nat) {y : Slot}
+    (hy : y.isClosed = false) : State.NoneClosed { s with slots := s.slots.set i y } := fun x hx => by
+  rcases List.mem_or_eq_of_mem_set hx with hx | rfl
+  · exact hs x hx
+  · exact hy
+
+theorem next_notClosed (kind : Kind) (g : Nat) : (kind.next g).isClosed = false := by
+  unfold Kind.next
+  split
+  · rfl
+  · split <;> rfl
+
+theorem releaseHandle_noneClosed {s s' : State} {h : Handle} (hs : s.NoneClosed)
+    (e : releaseHandle s h = .ok s') : s'.NoneClosed := by
+  obtain ⟨g, -, rfl⟩ := release_ok (releaseHandle_ok e).2.2
+  exact set_noneClosed hs _ (next_notClosed ..)
+
+theorem exec_noneClosed {s : State} (hs : s.NoneClosed) {r : Request} (hr : ∀ h, r ≠ .close h) :
+    (exec s r).1.NoneClosed := by
+  cases r with
+  | take =>
+    rcases e : take s with r | ⟨h', s'⟩
+    · simpa [exec, e] using hs
+    · obtain ⟨-, -, rfl⟩ := take_ok e
+      simp only [exec, e]; exact set_noneClosed hs _ rfl
+  | takeMany n =>
+    have key : ∀ (n : Nat) (s : State), s.NoneClosed → (takeUpTo s n).2.NoneClosed := by
+      intro n
+      induction n with
+      | zero => intro s hs; exact hs
+      | succ n ih =>
+        intro s hs
+        unfold takeUpTo
+        split
+        · exact hs
+        · rename_i h' s' e
+          obtain ⟨-, -, rfl⟩ := take_ok e
+          exact ih _ (set_noneClosed hs _ rfl)
+    simp only [exec, takeMany]
+    by_cases hn : 0 < n ∧ s.freeCount = 0
+    · rw [ite_eq_left hn]; exact hs
+    · rw [ite_eq_right hn]; exact key n s hs
+  | takeRun n =>
+    have key : ∀ (n : Nat) (s : State) (i : Nat), s.NoneClosed → (takeFrom s i n).2.NoneClosed := by
+      intro n
+      induction n with
+      | zero => intro s i hs; exact hs
+      | succ n ih =>
+        intro s i hs
+        unfold takeFrom
+        split
+        · exact hs
+        · rename_i h' s' e
+          obtain ⟨-, -, rfl⟩ := takeAt_ok e
+          exact ih _ _ (set_noneClosed hs _ rfl)
+    rcases e : takeRun s n with r | ⟨hs', s'⟩
+    · simpa [exec, e] using hs
+    · obtain ⟨-, i, -, -, e'⟩ := takeRun_ok e
+      have := key n s i hs
+      rw [← e'] at this
+      simpa [exec, e] using this
+  | release i =>
+    rcases e : release s i with r | s'
+    · simpa [exec, e] using hs
+    · obtain ⟨g, -, rfl⟩ := release_ok e
+      simp only [exec, e]; exact set_noneClosed hs _ (next_notClosed ..)
+  | resolve h' => rcases e : resolve s h' with r | i <;> simpa [exec, e] using hs
+  | releaseHandle h' =>
+    rcases e : releaseHandle s h' with r | s'
+    · simpa [exec, e] using hs
+    · simpa [exec, e] using releaseHandle_noneClosed hs e
+  | releaseMany l =>
+    show (releaseEach s l).2.NoneClosed
+    clear hr
+    induction l generalizing s with
+    | nil => exact hs
+    | cons h' l ih =>
+      unfold releaseEach
+      split
+      · exact ih hs
+      · rename_i s' e; exact ih (releaseHandle_noneClosed hs e)
+  | close h' => exact absurd rfl (hr h')
+  | reuse h' =>
+    rcases e : reuse s h' with r | s'
+    · simpa [exec, e] using hs
+    · obtain ⟨-, -, rfl⟩ := reuse_ok e
+      simp only [exec, e]; exact set_noneClosed hs _ (next_notClosed ..)
+  | nextUsed i => exact hs
+  | releaseAll =>
+    intro x hx
+    obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hx
+    have := hs y hy
+    cases y with
+    | live g => exact next_notClosed ..
+    | _ => exact this
+
+/-- A pool whose caller never calls `close` never has a closed slot. -/
+theorem never_closed {kind : Kind} {n f : Nat} {s : State} (h : start kind n f = .ok s)
+    (reqs : List Request) (hn : ∀ x, .close x ∉ reqs) : (run s reqs).closedCount = 0 := by
+  have key : ∀ (reqs : List Request) (s : State), s.NoneClosed → (∀ x, .close x ∉ reqs) →
+      (run s reqs).NoneClosed := by
+    intro reqs
+    induction reqs with
+    | nil => intro s hs _; exact hs
+    | cons r rest ih =>
+      intro s hs hn
+      exact ih _ (exec_noneClosed hs fun x e => hn x (e ▸ List.mem_cons_self ..))
+        fun x hm => hn x (List.mem_cons_of_mem _ hm)
+  have h0 : s.NoneClosed := by
+    unfold start at h
+    split at h
+    · cases h
+      intro x hx
+      obtain ⟨-, rfl⟩ := List.mem_replicate.mp hx
+      rfl
+    · cases h
+  unfold State.closedCount
+  rw [List.countP_eq_zero]
+  intro x hx
+  simp [key reqs s h0 hn x hx]
+
+/-- So with one-step releases only, free, live and retired slots are all there are. -/
+theorem counts_without_close {kind : Kind} {n f : Nat} {s : State} (h : start kind n f = .ok s)
+    (reqs : List Request) (hn : ∀ x, .close x ∉ reqs) :
+    (run s reqs).freeCount + (run s reqs).liveCount + (run s reqs).retiredCount = n := by
+  have h1 := counts_conserved (run s reqs)
+  have h2 := never_closed h reqs hn
+  have h3 := (run_step reqs s).1.2.1.trans (start_spec h).2.2.1
+  omega
+
+/-! ## Finding the slots that are out -/
+
+theorem usedFrom_spec (s : State) : ∀ (n i : Nat), s.capacity ≤ i + n →
+    match usedFrom s i n with
+    | .held h => i ≤ h.index ∧ s.Holds h ∧ ∀ j, i ≤ j → j < h.index → ¬ s.Used j
+    | .closed h => i ≤ h.index ∧ s.Closed h ∧ ∀ j, i ≤ j → j < h.index → ¬ s.Used j
+    | .none => ∀ j, i ≤ j → ¬ s.Used j
+    | _ => False := by
+  intro n
+  induction n with
+  | zero =>
+    intro i hi j hj
+    have : s.slots[j]? = none := List.getElem?_eq_none (by unfold State.capacity at hi; omega)
+    rintro (⟨g, h⟩ | ⟨g, h⟩) <;> rw [this] at h <;> cases h
+  | succ n ih =>
+    intro i hi
+    have pass : (s.slots[i]?).bind (Slot.used i) = none → ¬ s.Used i := by
+      rintro h (⟨g, h'⟩ | ⟨g, h'⟩) <;> rw [h'] at h <;> cases h
+    unfold usedFrom
+    cases hx : (s.slots[i]?).bind (Slot.used i) with
+    | none =>
+      have hn := pass hx
+      have := ih (i + 1) (by omega)
+      have ext : ∀ {k : Nat}, (∀ j, i + 1 ≤ j → j < k → ¬ s.Used j) →
+          ∀ j, i ≤ j → j < k → ¬ s.Used j := fun f j h1 h2 => by
+        by_cases e : j = i
+        · subst e; exact hn
+        · exact f j (by omega) h2
+      simp only [Option.getD_none]
+      split at this
+      · exact ⟨by omega, this.2.1, ext this.2.2⟩
+      · exact ⟨by omega, this.2.1, ext this.2.2⟩
+      · intro j hj
+        by_cases e : j = i
+        · subst e; exact hn
+        · exact this j (by omega)
+      · exact this
+    | some r =>
+      cases hy : s.slots[i]? with
+      | none => rw [hy] at hx; cases hx
+      | some x =>
+        rw [hy] at hx
+        cases x <;> simp [Slot.used] at hx <;> subst hx
+        · exact ⟨Nat.le_refl _, hy, fun j h1 h2 => absurd h2 (by simp; omega)⟩
+        · exact ⟨Nat.le_refl _, hy, fun j h1 h2 => absurd h2 (by simp; omega)⟩
+
+/-- **`nextUsed` finds the first slot that is out**, at or after `i`, and says under which
+handle and in which way. If it finds none there is none. -/
+theorem nextUsed_spec (s : State) (i : Nat) :
+    match nextUsed s i with
+    | .held h => i ≤ h.index ∧ s.Holds h ∧ ∀ j, i ≤ j → j < h.index → ¬ s.Used j
+    | .closed h => i ≤ h.index ∧ s.Closed h ∧ ∀ j, i ≤ j → j < h.index → ¬ s.Used j
+    | .none => ∀ j, i ≤ j → ¬ s.Used j
+    | _ => False :=
+  usedFrom_spec s _ i (by omega)
+
 /-! ## Retirement -/
+
+/-- A plain pool never closes a slot. -/
+theorem plain_never_closes {s : State} (hs : s.Invariant) (hk : s.kind = .plain) :
+    s.closedCount = 0 := by
+  unfold State.closedCount
+  rw [List.countP_eq_zero]
+  intro x hx
+  have := hs.2.2.2 x hx
+  cases x <;> simp_all [Slot.isClosed, Slot.Ok]
 
 /-- A plain pool never retires a slot. -/
 theorem plain_never_retires {s : State} (hs : s.Invariant) (hk : s.kind = .plain) :
@@ -757,7 +1232,7 @@ theorem plain_never_retires {s : State} (hs : s.Invariant) (hk : s.kind = .plain
 
 /-- Generations below the slot's, in a pool whose largest is `last`. -/
 def Slot.spent (last : Nat) : Slot → Nat
-  | .free g | .live g => g
+  | .free g | .live g | .closed g => g
   | .retired => last + 1
 
 /-- Their sum over the pool. -/
@@ -812,11 +1287,10 @@ theorem takeFrom_spent : ∀ (n : Nat) (s : State) (i : Nat),
       rw [ih]
       simpa [State.spent, Slot.spent] using this
 
-theorem release_spent {s s' : State} {i : Nat} (hs : s.Invariant) (e : release s i = .ok s') :
-    s'.spent ≤ s.spent + 1 := by
-  obtain ⟨g, hg, rfl⟩ := release_ok e
-  have h1 := sum_set (Slot.spent s.kind.last) s.slots i _ (s.kind.next g) hg
-  have h2 : g ≤ s.kind.last := hs.2.2.2 _ (List.mem_of_getElem? hg)
+theorem next_spent {s : State} {i g : Nat} {x : Slot} (hx : s.slots[i]? = some x)
+    (h2 : g ≤ s.kind.last) (he : x.spent s.kind.last = g) :
+    State.spent { s with slots := s.slots.set i (s.kind.next g) } ≤ s.spent + 1 := by
+  have h1 := sum_set (Slot.spent s.kind.last) s.slots i _ (s.kind.next g) hx
   have h3 : (s.kind.next g).spent s.kind.last ≤ g + 1 := by
     unfold Kind.next
     split
@@ -824,7 +1298,22 @@ theorem release_spent {s s' : State} {i : Nat} (hs : s.Invariant) (e : release s
     · rename_i l hk
       rw [hk] at h2 ⊢
       split <;> simp [Slot.spent, Kind.last] at h2 ⊢; omega
-  simp only [State.spent, Slot.spent] at *; omega
+  simp only [State.spent] at *; omega
+
+theorem release_spent {s s' : State} {i : Nat} (hs : s.Invariant) (e : release s i = .ok s') :
+    s'.spent ≤ s.spent + 1 := by
+  obtain ⟨g, hg, rfl⟩ := release_ok e
+  exact next_spent hg (hs.2.2.2 _ (List.mem_of_getElem? hg)) rfl
+
+theorem close_spent {s s' : State} {h : Handle} (e : close s h = .ok s') : s'.spent = s.spent := by
+  obtain ⟨-, hh, rfl⟩ := close_ok e
+  have := sum_set (Slot.spent s.kind.last) s.slots h.index _ (.closed h.generation) hh
+  simpa [State.spent, Slot.spent] using this
+
+theorem reuse_spent {s s' : State} {h : Handle} (hs : s.Invariant) (e : reuse s h = .ok s') :
+    s'.spent ≤ s.spent + 1 := by
+  obtain ⟨-, hc, rfl⟩ := reuse_ok e
+  exact next_spent hc (hs.2.2.2 _ (List.mem_of_getElem? hc)).2 rfl
 
 theorem releaseEach_spent : ∀ (hs : List Handle) (s : State), s.Invariant →
     (releaseEach s hs).2.spent ≤ s.spent + (releaseEach s hs).1 := by
@@ -879,6 +1368,15 @@ theorem run_spent (reqs : List Request) : ∀ s : State, s.Invariant →
       cases r with
       | releaseAll => exact releaseAll_spent hs
       | releaseMany l => exact releaseEach_spent l s hs
+      | close h =>
+        rcases e : close s h with r | s'
+        · simp [released, exec, e]
+        · simp [released, exec, e, close_spent e]
+      | reuse h =>
+        rcases e : reuse s h with r | s'
+        · simp [released, exec, e]
+        · simpa [released, exec, e] using reuse_spent hs e
+      | nextUsed i => exact Nat.le_add_right ..
       | take =>
         rcases e : take s with r | ⟨h, s'⟩
         · simp [released, exec, e]
